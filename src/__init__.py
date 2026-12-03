@@ -1,0 +1,1 @@
+#escopo inicial do projeto
