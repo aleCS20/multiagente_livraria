@@ -1,0 +1,203 @@
+"""Servidor MCP da livraria (FastMCP, transporte stdio). Único componente que acessa o banco.
+
+Cada tool tem a tag do agente dono; src/agentes/mcp_cliente.py só deixa cada agente
+chamar as tools da sua tag.
+
+    estoque    -> consultar_livros, baixar_estoque, devolver_estoque, repor_estoque
+    logistica  -> criar_pedido, consultar_pedido, listar_pedidos, atualizar_situacao
+    financeiro -> registrar_venda, estornar_venda, total_vendas
+
+Rodar sozinho (a partir da raiz):  python -m src.servidor_mcp.servidor
+"""
+import difflib
+import re
+import unicodedata
+
+from fastmcp import FastMCP
+
+from src.banco import repositorio as repo
+
+mcp = FastMCP("livraria")
+
+SITUACOES = ("pendente", "em trânsito", "entregue", "cancelado")
+# Regras da Logística: para onde cada situação pode ir.
+TRANSICOES = {
+    "pendente": {"em trânsito", "cancelado"},
+    "em trânsito": {"entregue", "cancelado"},
+    "entregue": set(),
+    "cancelado": set(),
+}
+
+
+def _sem_acento(texto: str) -> str:
+    texto = unicodedata.normalize("NFD", texto.lower().strip())
+    return "".join(c for c in texto if unicodedata.category(c) != "Mn")
+
+
+def _sem_artigo(texto: str) -> str:
+    return re.sub(r"^(o|a|os|as)\s+", "", texto)
+
+
+def _buscar_titulo(titulo: str) -> str:
+    """Acha o título no catálogo, ignorando maiúsculas, acentos e artigo inicial
+    ("alienista" = "O Alienista"). Erro com sugestões se não achar."""
+    catalogo = list(repo.listar_livros())
+    alvo = _sem_artigo(_sem_acento(titulo))
+    for t in catalogo:
+        if _sem_artigo(_sem_acento(t)) == alvo:
+            return t
+    alvo = _sem_acento(titulo)
+    parecidos = difflib.get_close_matches(alvo, [_sem_acento(t) for t in catalogo], n=3, cutoff=0.6)
+    sugestoes = [t for t in catalogo if _sem_acento(t) in parecidos]
+    dica = f" Você quis dizer: {'; '.join(sugestoes)}?" if sugestoes else ""
+    raise ValueError(f"Livro '{titulo}' não encontrado no catálogo.{dica}")
+
+
+def _validar_itens(itens: dict[str, int]) -> dict[str, int]:
+    if not itens:
+        raise ValueError("Informe ao menos um livro.")
+    normalizados: dict[str, int] = {}
+    for titulo, quantidade in itens.items():
+        if quantidade <= 0:
+            raise ValueError(f"A quantidade de '{titulo}' deve ser maior que zero.")
+        chave = _buscar_titulo(titulo)
+        normalizados[chave] = normalizados.get(chave, 0) + quantidade
+    return normalizados
+
+
+def _pedido(pedido_id: int) -> dict:
+    pedido = repo.obter_pedido(pedido_id)
+    if pedido is None:
+        raise ValueError(f"Pedido nº {pedido_id} não encontrado.")
+    return pedido
+
+
+# ======================= Estoque =======================
+@mcp.tool(tags={"estoque"})
+def consultar_livros(titulo: str | None = None) -> dict[str, dict]:
+    """Preço unitário e estoque de um livro, ou de todos se o título for omitido."""
+    if titulo:
+        chave = _buscar_titulo(titulo)
+        return {chave: repo.obter_livro(chave)}
+    return repo.listar_livros()
+
+
+@mcp.tool(tags={"estoque"})
+def baixar_estoque(itens: dict[str, int]) -> dict[str, int]:
+    """Dá baixa nos livros de uma venda. Ou baixa tudo, ou nada (recusa se faltar estoque).
+
+    Args:
+        itens: título -> quantidade, ex.: {"dom casmurro": 2}.
+    Returns:
+        Os itens com os títulos como estão no catálogo.
+    """
+    venda = _validar_itens(itens)
+    for titulo, quantidade in venda.items():
+        disponivel = repo.obter_livro(titulo)["estoque"]
+        if disponivel < quantidade:
+            raise ValueError(
+                f"Estoque insuficiente de '{titulo}': pedido {quantidade}, disponível {disponivel}."
+            )
+    repo.baixar_estoque(venda)
+    return venda
+
+
+@mcp.tool(tags={"estoque"})
+def devolver_estoque(itens: dict[str, int]) -> dict[str, int]:
+    """Devolve livros ao estoque (pedido cancelado ou compensação de venda que falhou)."""
+    devolucao = _validar_itens(itens)
+    repo.devolver_estoque(devolucao)
+    return {t: repo.obter_livro(t)["estoque"] for t in devolucao}
+
+
+@mcp.tool(tags={"estoque"})
+def repor_estoque(titulo: str, quantidade: int) -> dict[str, dict]:
+    """Entrada de livros: soma unidades ao estoque de um livro já cadastrado."""
+    if quantidade <= 0:
+        raise ValueError("A quantidade de entrada deve ser maior que zero.")
+    chave = _buscar_titulo(titulo)
+    repo.devolver_estoque({chave: quantidade})
+    return {chave: repo.obter_livro(chave)}
+
+
+# ======================= Logística =======================
+@mcp.tool(tags={"logistica"})
+def criar_pedido(cliente: str) -> dict:
+    """Cria um pedido de entrega com situação 'pendente'."""
+    pedido_id = repo.criar_pedido(cliente.strip() or "Cliente", "pendente")
+    return _pedido(pedido_id)
+
+
+@mcp.tool(tags={"logistica"})
+def consultar_pedido(pedido_id: int) -> dict:
+    """Situação, cliente, data e itens de um pedido."""
+    return _pedido(pedido_id)
+
+
+@mcp.tool(tags={"logistica"})
+def listar_pedidos() -> list[dict]:
+    """Todos os pedidos com situação e valor líquido."""
+    return repo.listar_pedidos()
+
+
+@mcp.tool(tags={"logistica"})
+def atualizar_situacao(pedido_id: int, situacao: str) -> dict:
+    """Muda a situação de um pedido, respeitando o fluxo:
+    pendente -> em trânsito -> entregue; cancelado só antes de entregue.
+    """
+    situacao = situacao.lower().strip().replace("transito", "trânsito")
+    if situacao not in SITUACOES:
+        raise ValueError(f"Situação '{situacao}' inválida. Use: {', '.join(SITUACOES)}.")
+    pedido = _pedido(pedido_id)
+    atual = pedido["situacao"]
+    if situacao not in TRANSICOES[atual]:
+        permitidas = ", ".join(sorted(TRANSICOES[atual])) or "nenhuma"
+        raise ValueError(
+            f"Pedido nº {pedido_id} está '{atual}' e não pode ir para '{situacao}' "
+            f"(permitido: {permitidas})."
+        )
+    repo.mudar_situacao(pedido_id, situacao)
+    return {**_pedido(pedido_id), "situacao_anterior": atual}
+
+
+# ======================= Financeiro =======================
+@mcp.tool(tags={"financeiro"})
+def registrar_venda(pedido_id: int, itens: dict[str, int]) -> dict:
+    """Calcula o valor (preço unitário x quantidade) e registra a venda de um pedido."""
+    _pedido(pedido_id)
+    venda = _validar_itens(itens)
+    linhas = []
+    for titulo, quantidade in venda.items():
+        preco = repo.obter_livro(titulo)["preco_unitario"]
+        linhas.append((titulo, quantidade, round(preco * quantidade, 2)))
+    repo.registrar_vendas(pedido_id, linhas)
+    return {
+        "pedido_id": pedido_id,
+        "itens": [{"titulo": t, "quantidade": q, "valor": v} for t, q, v in linhas],
+        "total": round(sum(v for _, _, v in linhas), 2),
+    }
+
+
+@mcp.tool(tags={"financeiro"})
+def estornar_venda(pedido_id: int) -> dict:
+    """Estorna (lança valores negativos) tudo o que foi vendido num pedido."""
+    linhas = repo.vendas_do_pedido(pedido_id)
+    saldo: dict[str, tuple[int, float]] = {}
+    for titulo, quantidade, valor in linhas:
+        q, v = saldo.get(titulo, (0, 0.0))
+        saldo[titulo] = (q + quantidade, v + valor)
+    estorno = [(t, -q, -round(v, 2)) for t, (q, v) in saldo.items() if q > 0]
+    if not estorno:
+        raise ValueError(f"Pedido nº {pedido_id} não tem valores a estornar.")
+    repo.registrar_vendas(pedido_id, estorno)
+    return {"pedido_id": pedido_id, "estornado": round(-sum(v for _, _, v in estorno), 2)}
+
+
+@mcp.tool(tags={"financeiro"})
+def total_vendas() -> dict:
+    """Total vendido, total estornado e valor líquido da livraria."""
+    return repo.total_vendas()
+
+
+if __name__ == "__main__":
+    mcp.run(show_banner=False)  # transporte stdio

@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Banco SQLite e log do servidor MCP (gerados ao rodar)
+dados/
