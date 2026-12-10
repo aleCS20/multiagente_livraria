@@ -38,7 +38,7 @@ No `.env` é possível trocar o modelo (`MODELO=qwen3.5:2b`), o endereço do Oll
 | Teste de interpretação do LLM (acertos e tempo) | `python -m tests.teste_llm` |
 
 - O banco SQLite (`dados/livraria.db`) é criado automaticamente e volta aos dados originais ao iniciar o app e no botão **Nova sessão**. Os erros das tools do servidor MCP ficam em `dados/servidor_mcp.log`.
-- A primeira resposta demora mais (cerca de 45 s em CPU) porque o Ollama carrega o modelo na memória; as seguintes levam poucos segundos.
+- A primeira resposta demora mais porque o Ollama carrega o modelo na memória (cerca de 45 s em CPU; cerca de 3 s com GPU); as seguintes levam poucos segundos em CPU e menos de 1 s com GPU.
 - Na barra lateral, **Simular falha** faz a Logística ou o Financeiro falhar durante uma venda, para demonstrar a compensação (saga).
 
 *Exemplos de pedidos no chat*
@@ -48,7 +48,10 @@ No `.env` é possível trocar o modelo (`MODELO=qwen3.5:2b`), o endereço do Oll
 - A caminho: `O pedido 1 saiu para entrega` · `Despachei o pedido 1` · `O pedido 1 está a caminho`
 - Entregue: `O pedido 1 foi entregue` · `O cliente recebeu o pedido 1` · `O pedido 1 chegou ao cliente`
 - `Cancele o pedido 1` · `Desisti do pedido 1` · `Não quero mais o pedido 1`
-- `Chegaram 10 unidades de Sagarana` · `Qual o total de vendas?`
+- Entrada de livro já cadastrado: `Chegaram 10 unidades de Sagarana`
+- Livro novo no catálogo: `Cadastre o livro O Primo Basílio, preço R$ 45,90, 6 unidades` · `Novo livro: Dom Quixote, R$ 59,90, 3 exemplares`
+- Atualizar livro já cadastrado (preço e/ou estoque exato): `Atualize o preço do livro O Alienista para R$ 25,00` · `Corrija o estoque de Iracema para 7 unidades` · `Altere o livro Iracema: preço R$ 23,00 e estoque 5`
+- `Qual o total de vendas?`
 
 *Roteiro de teste: situações do pedido (a caminho, entregue, cancelado)*
 
@@ -61,8 +64,8 @@ pendente ──► em trânsito ──► entregue
 
 Clique em **Nova sessão** (os pedidos voltam a contar do nº 1) e digite, uma por vez:
 
-| # | Digite | Resposta esperada | O que demonstra |
-|---|---|---|---|
+| # | Digite                 | Resposta esperada                        | O que demonstra       |
+|---|------------------------|-------------------------------------------|-----------------------|
 | 1 | `Quero 2 Dom Casmurro` | Venda concluída! Pedido nº 1 (situação: pendente). Total R$ 79,80 | Venda: Estoque → Logística → Financeiro |
 | 2 | `O pedido 1 foi entregue` | Não foi possível: Pedido nº 1 está 'pendente' e não pode ir para 'entregue' | **Veto** da Logística (não pode pular etapa) |
 | 3 | `Despachei o pedido 1` | Pedido nº 1 atualizado: pendente → **em trânsito** | Pedido a caminho |
@@ -72,10 +75,17 @@ Clique em **Nova sessão** (os pedidos voltam a contar do nº 1) e digite, uma p
 | 7 | `Quero 1 Iracema` | Venda concluída! Pedido nº 2 … R$ 22,00 | Novo pedido para testar o cancelamento |
 | 8 | `O pedido 2 está a caminho` | pendente → **em trânsito** | Outra frase para "a caminho" |
 | 9 | `Desisti do pedido 2` | Pedido nº 2 cancelado. Livros devolvidos… e R$ 22,00 estornados | Cancelamento: Logística → Estoque → Financeiro |
+| 10 | `Cadastre o livro O Primo Basílio, preço R$ 45,90, 6 unidades` | Livro cadastrado: O primo basílio — R$ 45,90, 6 em estoque | Cadastro de livro novo pelo Estoque |
+| 11 | `Cadastre o livro Dom Casmurro, preço R$ 39,90, 3 unidades` | Não foi possível: 'dom casmurro' já está no catálogo… | **Veto** do Estoque: livro repetido (para somar unidades, use a entrada) |
+| 12 | `Quero 2 Primo Basílio` | Venda concluída! Pedido nº 3 … R$ 91,80 | O livro novo já pode ser vendido |
+| 13 | `Atualize o preço do livro O Primo Basílio para R$ 50,00` | O primo basílio atualizado: preço R$ 45,90 → **R$ 50,00** | Atualização de preço pelo Estoque |
+| 14 | `Cancele o pedido 3` | Pedido nº 3 cancelado… e R$ 91,80 estornados | O estorno usa o valor da venda, não o preço novo |
+| 15 | `Corrija o estoque de Iracema para 7 unidades` | Iracema atualizado: estoque 9 → **7** | Correção de estoque: valor exato (não soma, ao contrário de "Chegaram…") |
 
 Onde conferir:
 - abaixo de cada resposta, o expander **"Mensagens entre agentes"** mostra o caminho das mensagens (ex.: no passo 3, `cliente → atendimento → logistica → atendimento → cliente`; no passo 9, a Logística passa para o Estoque, que passa para o Financeiro);
-- no painel da direita: a aba **Pedidos** mostra a situação mudando, a aba **Estoque** mostra o Iracema voltando para 9 depois do passo 9 e a aba **Financeiro** mostra "Estornado R$ 22,00".
+- no painel da direita: a aba **Pedidos** mostra a situação mudando, a aba **Estoque** mostra o Iracema voltando para 9 depois do passo 9 e O primo basílio aparecendo no passo 10 (6 unidades, depois 4 no passo 12) e a aba **Financeiro** mostra "Estornado R$ 22,00".
+- os livros cadastrados somem ao clicar em **Nova sessão**, porque o banco volta ao catálogo original.
 
 Nos passos 3, 5, 8 e 9 é possível trocar por outras variações ("O pedido 1 saiu para entrega", "O pedido 1 chegou ao cliente", "Não quero mais o pedido 2"); o resultado deve ser o mesmo.
 
@@ -108,61 +118,63 @@ R: Ele possui 4 agentes base com responsabilidades definidas.
 
 3. Quem são os agentes e quais são seus objetivos?
 R: 
- 3.1 agente atendimento -> realiza o primeiro atendimento do cliente, e conforme o tipo de atendimento se comunica com os demais agentes (bilateral por mensagens) de acordo com as tarefas de cada um;
- 3.2 agente financeiro -> realiza os registros da vendas dos livros;
- 3.3 agente estoque -> realiza consultas, atualizações de estoque, seja saída ou entrada de livros;
- 3.4 agente logística -> realiza as reservas para entregas dos livros vendidos, e atualiza as informações da situação dos livros vendidos ou pedidos realizados;
+ -3.1 agente atendimento -> realiza o primeiro atendimento do cliente, e conforme o tipo de atendimento se comunica com os demais agentes (bilateral por mensagens) de acordo com as tarefas de cada um;
+ -3.2 agente financeiro -> realiza os registros da vendas dos livros;
+ -3.3 agente estoque -> realiza consultas, atualizações de estoque, seja saída ou entrada de livros, o cadastro de livros novos no catálogo e a atualização de preço e estoque (valor exato) dos já cadastrados;
+ -3.4 agente logística -> realiza as reservas para entregas dos livros vendidos, e atualiza as informações da situação dos livros vendidos ou pedidos realizados;
 
 4. Como os agentes percebem, decidem e agem?
 R: 
- 4.1 os agentes se comunicam por mensagens, tendo como principal o **agente atendimento** do sistema;
- 4.2 o "agente financeiro" é acionado apenas para atualizar seu estado financeiro das vendas realizadas e retornar o seu status;
- 4.3 O "agente de estoque" recebe uma notificação do "agente atendimento" para consulta de livros tanto para vendas quanto para filtragem, o mesmo deve manter o estoque de livros atualizado;
- 4.4 o "agente de logística" tem por responsabilidade das entregas dos pedidos, e reportar a atualização dos pedidos.
+ -4.1 os agentes se comunicam por mensagens, tendo como principal o **agente atendimento** do sistema;
+ -4.2 o "agente financeiro" é acionado apenas para atualizar seu estado financeiro das vendas realizadas e retornar o seu status;
+ -4.3 O "agente de estoque" recebe uma notificação do "agente atendimento" para consulta de livros tanto para vendas quanto para filtragem, o mesmo deve manter o estoque de livros atualizado;
+ -4.4 o "agente de logística" tem por responsabilidade das entregas dos pedidos, e reportar a atualização dos pedidos.
 
 5. Qual é a arquitetura do sistema?
 R: Arquitetura hierárquica (supervisor): o Atendimento centraliza e coordena; os demais agentes têm autonomia no seu domínio.
 
 6. Como os agentes interagem entre si?
 R: Por troca de mensagens dentro de um grafo do LangGraph (StateGraph):
-   6.1 cada agente é um nó do grafo; todos compartilham um estado com a lista de mensagens trocadas (remetente, destinatário, tipo e conteúdo);
-   6.2 o Atendimento é o supervisor: recebe a mensagem do cliente e decide qual agente acionar (arestas condicionais);
-   6.3 a comunicação é bilateral: o agente acionado executa a tarefa e devolve uma mensagem de resultado ao Atendimento;
-   6.4 na venda, as mensagens seguem em cadeia: Atendimento → Estoque (dá baixa) → Logística (cria o pedido "pendente") → Financeiro (registra a venda com o nº do pedido) → Atendimento; no cancelamento: Atendimento → Logística (cancela) → Estoque (devolve os livros) → Financeiro (estorna) → Atendimento;
-   6.5 nenhum agente acessa o banco diretamente: todos usam as ferramentas (tools) do servidor MCP.
+   -6.1 cada agente é um nó do grafo; todos compartilham um estado com a lista de mensagens trocadas (remetente, destinatário, tipo e conteúdo);
+   -6.2 o Atendimento é o supervisor: recebe a mensagem do cliente e decide qual agente acionar (arestas condicionais);
+   -6.3 a comunicação é bilateral: o agente acionado executa a tarefa e devolve uma mensagem de resultado ao Atendimento;
+   -6.4 na venda, as mensagens seguem em cadeia: Atendimento → Estoque (dá baixa) → Logística (cria o pedido "pendente") → Financeiro (registra a venda com o nº do pedido) → Atendimento; no cancelamento: Atendimento → Logística (cancela) → Estoque (devolve os livros) → Financeiro (estorna) → Atendimento;
+   -6.5 nenhum agente acessa o banco diretamente: todos usam as ferramentas (tools) do servidor MCP.
 
 7. Como as decisões são tomadas?
 R: Em dois níveis:
-   7.1 Atendimento (com LLM): interpreta o pedido do cliente, identifica a intenção (venda, consulta de livro, consulta  ou atualização de pedido) e extrai os dados (título, quantidade, nº do pedido) em formato validado (Pydantic); uma regra por palavras-chave confere a situação de entrega indicada pelo modelo pequeno (ex.: "despachei" → em trânsito, "o cliente recebeu" → entregue);
-   7.2 demais agentes (regras do seu domínio):
-       - Estoque: aprova ou recusa a venda conforme a quantidade disponível;
+   -7.1 Atendimento (com LLM): interpreta o pedido do cliente, identifica a intenção (venda, consulta de livro, cadastro ou atualização de livro, consulta ou atualização de pedido) e extrai os dados (título, quantidade, preço, estoque, nº do pedido) em formato validado (Pydantic); regras conferem o modelo pequeno: palavras-chave confirmam a situação de entrega (ex.: "despachei" → em trânsito, "o cliente recebeu" → entregue, e uma afirmação sobre o "pedido N" nunca vira consulta nem ação de livro) o preço escrito no texto ("R$ 45,90") prevalece no cadastro e na atualização, e o número após "estoque"/"quantidade" vira o estoque exato ("o estoque de Senhora é 3" é atualização, não consulta);
+   -7.2 demais agentes (regras do seu domínio):
+       - Estoque: aprova ou recusa a venda conforme a quantidade disponível; recusa cadastrar livro repetido, sem preço ou com preço/quantidade inválidos; recusa atualizar livro inexistente, com preço <= 0 ou estoque negativo;
        - Financeiro: calcula e registra o valor da venda;
        - Logística: só aceita mudanças de situação válidas (pendente → em trânsito → entregue; cancelado apenas antes de entregue);
-   7.3 o Atendimento tem a autoridade sobre o fluxo, mas cada agente pode vetar o que fere sua regra (ex.: o Estoque recusa a venda sem livros).
+   -7.3 o Atendimento tem a autoridade sobre o fluxo, mas cada agente pode vetar o que fere sua regra.
 
  8. Como as tarefas e os recursos são distribuídos?
 R: Por especialidade:
-   8.1 cada agente executa apenas as tarefas do seu domínio e só tem acesso às suas tools no servidor MCP;
-   8.2 o banco SQLite (livros, vendas, pedidos) é um recurso compartilhado, acessado somente pelo servidor MCP;
-   8.3 o modelo de LLM (Ollama, local, CPU) é único e compartilhado, usado principalmente pelo Atendimento para
+   -8.1 cada agente executa apenas as tarefas do seu domínio e só tem acesso às suas tools no servidor MCP;
+   -8.2 o banco SQLite (livros, vendas, pedidos) é um recurso compartilhado, acessado somente pelo servidor MCP;
+   -8.3 o modelo de LLM (Ollama, local, CPU) é único e compartilhado, usado principalmente pelo Atendimento para
   economizar processamento.
 
 9. Como conflitos são tratados, quando existem?
 R:
-   9.1 falta de estoque: o Estoque recusa e o fluxo é interrompido; Financeiro e Logística não são acionados e o Atendimento informa o cliente;
-   9.2 livro inexistente ou pedido ambíguo: o Atendimento pede esclarecimento ao cliente ou mostra as opções disponíveis;
-   9.3 situação de pedido inválida (ex.: entregue → pendente): a Logística recusa a alteração;
-   9.4 cancelamento: a Logística muda o pedido para "cancelado", o Estoque devolve os livros e o Financeiro registra o estorno; pedido já entregue não pode ser cancelado;
-   9.5 ordem do fluxo: a venda só é registrada depois da baixa no estoque, evitando vender o que não existe.
+   -9.1 falta de estoque: o Estoque recusa e o fluxo é interrompido; Financeiro e Logística não são acionados e o Atendimento informa o cliente;
+   -9.2 livro inexistente ou pedido ambíguo: o Atendimento pede esclarecimento ao cliente ou mostra as opções disponíveis;
+   -9.3 situação de pedido inválida (ex.: entregue → pendente): a Logística recusa a alteração;
+   -9.4 cancelamento: a Logística muda o pedido para "cancelado", o Estoque devolve os livros e o Financeiro registra o estorno; pedido já entregue não pode ser cancelado;
+   -9.5 ordem do fluxo: a venda só é registrada depois da baixa no estoque, evitando vender o que não existe;
+   -9.6 cadastro de livro que já existe (ignorando maiúsculas, acentos e artigo): o Estoque recusa e orienta a registrar uma entrada de estoque; cadastro sem preço: o Atendimento pede os dados antes de acionar o Estoque;
+   9.7 mudança de preço depois de uma venda: as vendas já registradas não mudam (cada venda guarda o próprio valor), então um cancelamento estorna o valor pago, não o preço novo.
 
 10. O que acontece quando algum componente falha?
 R: As falhas ficam isoladas no agente que falhou:
-   10.1 Ollama fora do ar ou lento demais: o Atendimento responde com uma mensagem de erro amigável e nenhum dado é alterado;
-   10.2 resposta inválida do LLM: a validação (Pydantic) detecta, o sistema tenta mais uma vez e, se falhar, pede ao cliente para reformular;
-   10.3 falha do servidor MCP: o agente devolve o erro ao Atendimento, que avisa o cliente em vez de travar;
-   10.4 falha no meio de uma venda (ex.: estoque baixado, pedido criado e Financeiro falhou): o Atendimento executa as compensações em ordem inversa, cancelando o pedido e devolvendo os livros ao estoque (padrão saga); nenhum valor é cobrado;
-   10.5 dados inconsistentes: o botão "Nova sessão" restaura o banco original;
-   10.6 cada passo e cada erro aparecem no trace da interface, facilitando a demonstração.
+   -10.1 Ollama fora do ar ou lento demais: o Atendimento responde com uma mensagem de erro amigável e nenhum dado é alterado;
+   -10.2 resposta inválida do LLM: a validação (Pydantic) detecta, o sistema tenta mais uma vez e, se falhar, pede ao cliente para reformular;
+   -10.3 falha do servidor MCP: o agente devolve o erro ao Atendimento, que avisa o cliente em vez de travar;
+   -10.4 falha no meio de uma venda (ex.: estoque baixado, pedido criado e Financeiro falhou): o Atendimento executa as compensações em ordem inversa, cancelando o pedido e devolvendo os livros ao estoque (padrão saga); nenhum valor é cobrado;
+   -10.5 dados inconsistentes: o botão "Nova sessão" restaura o banco original;
+   -10.6 cada passo e cada erro aparecem no trace da interface, facilitando a demonstração.
 
 11. Quais conceitos estudados foram aplicados?
 R: Conceitos aplicados: 
@@ -170,33 +182,33 @@ R: Conceitos aplicados:
 
 12. Onde esses conceitos aparecem na implementação?
 R:
-   12.1 arquitetura supervisor: `src/agentes/atendimento.py` recebe o cliente, escolhe o agente responsável (`_despachar`) e redige a resposta; os demais agentes sempre devolvem o resultado a ele;
-   12.2 mensagens entre agentes: `src/agentes/estado.py` define a mensagem (remetente, destinatário, tipo, conteúdo) e o estado compartilhado com a lista de mensagens do turno;
-   12.3 LangGraph: `src/grafo.py` monta o StateGraph com os 4 agentes como nós; o destinatário da última mensagem decide o próximo nó (arestas condicionais);
-   12.4 MCP: `src/servidor_mcp/servidor.py` expõe 11 tools, cada uma com a tag do agente dono; `src/agentes/mcp_cliente.py` só deixa cada agente chamar as tools da sua tag;
-   12.5 decisão com LLM e validação: `src/agentes/llm.py` usa o Ollama para devolver a intenção em JSON validado pelo Pydantic (`Intencao`);
-   12.6 regras e veto: `src/agentes/estoque.py`, `logistica.py` e `financeiro.py`, com as validações do servidor (estoque insuficiente, transições de situação permitidas);
-   12.7 isolamento de falhas e compensação: `src/agentes/base.py` (`usar_tool` transforma qualquer erro em mensagem, sem travar o grafo) e a lista `compensacoes` do estado, executada pelo Atendimento em ordem inversa;
-   12.8 interface: `src/ui/app.py` mostra o chat, o trace das mensagens entre agentes e o painel de estoque, pedidos e financeiro.
+   -12.1 arquitetura supervisor: `src/agentes/atendimento.py` recebe o cliente, escolhe o agente responsável (`_despachar`) e redige a resposta; os demais agentes sempre devolvem o resultado a ele;
+   -12.2 mensagens entre agentes: `src/agentes/estado.py` define a mensagem (remetente, destinatário, tipo, conteúdo) e o estado compartilhado com a lista de mensagens do turno;
+   -12.3 LangGraph: `src/grafo.py` monta o StateGraph com os 4 agentes como nós; o destinatário da última mensagem decide o próximo nó (arestas condicionais);
+   -12.4 MCP: `src/servidor_mcp/servidor.py` expõe 13 tools, cada uma com a tag do agente dono (o Estoque tem 6: consultar, cadastrar, atualizar, baixar, devolver e repor); `src/agentes/mcp_cliente.py` só deixa cada agente chamar as tools da sua tag;
+   -12.5 decisão com LLM e validação: `src/agentes/llm.py` usa o Ollama para devolver a intenção em JSON validado pelo Pydantic (`Intencao`);
+   -12.6 regras e veto: `src/agentes/estoque.py`, `logistica.py` e `financeiro.py`, com as validações do servidor (estoque insuficiente, transições de situação permitidas);
+   -12.7 isolamento de falhas e compensação: `src/agentes/base.py` (`usar_tool` transforma qualquer erro em mensagem, sem travar o grafo) e a lista `compensacoes` do estado, executada pelo Atendimento em ordem inversa;
+   -12.8 interface: `src/ui/app.py` mostra o chat, o trace das mensagens entre agentes e o painel de estoque, pedidos e financeiro.
 
 13. Como o funcionamento do sistema foi testado?
 R:
-   13.1 `tests/teste_fluxos.py`: testa os fluxos sem LLM (intenções fixas) e confere o banco a cada passo: venda, falta de estoque, livro inexistente com sugestão, transição de situação inválida, falha simulada no Financeiro e na Logística (compensação), cancelamento com devolução e estorno, e permissão negada a tool de outro agente;
-   13.2 `tests/teste_llm.py`: mede se o Atendimento identifica a intenção certa em 23 frases com variações (compra, consulta, pedido a caminho, pedido entregue, cancelamento etc.) e quanto tempo leva;
-   13.3 teste manual pela interface Streamlit, acompanhando o trace das mensagens e o painel lateral.
+   -13.1 `tests/teste_fluxos.py`: testa os fluxos sem LLM (intenções fixas) e confere o banco a cada passo: venda, falta de estoque, livro inexistente com sugestão, transição de situação inválida, falha simulada no Financeiro e na Logística (compensação), cancelamento com devolução e estorno, cadastro de livro novo (e venda dele em seguida), cadastro repetido ou sem preço recusado, atualização de preço e de estoque exato (com estorno pelo valor original da venda), livro inexistente e estoque negativo recusados, e permissão negada a tool de outro agente;
+   -13.2 `tests/teste_llm.py`: mede se o Atendimento identifica a intenção certa em 35 frases com variações (compra, consulta, pedido a caminho, pedido entregue, cancelamento, entrada, cadastro e atualização de livro etc.) e quanto tempo leva;
+   -13.3 teste manual pela interface Streamlit, acompanhando o trace das mensagens e o painel lateral.
 
 14. Quais resultados demonstram as vantagens ou desvantagens da solução?
 R:
-   14.1 llama3.2:3b (padrão): 23/23 intenções corretas, média de cerca de 3 s por pedido em CPU (a 1ª chamada leva cerca de 45 s para carregar o modelo);
-   14.2 qwen3.5:2b (alternativo): 10/11 corretas no teste inicial, cerca de 17 s por pedido, e confundiu "saiu para entrega" com "entregue";
-   14.3 sem a regra de conferência, o llama3.2:3b errou 3 de 14 variações sobre a situação de entrega, o que mostra o limite de um modelo pequeno e o ganho de combinar LLM com regras;
-   14.4 vantagens: só 1 chamada ao LLM por pedido (os outros agentes usam regras), por isso o sistema roda em CPU; falhas não deixam o banco inconsistente (compensação testada); cada agente é testável isoladamente;
-   14.5 desvantagens: mais componentes e mensagens que a versão com 1 agente; as respostas ao cliente são textos fixos (menos naturais); o modelo pequeno depende de exemplos no prompt.
+   -14.1 llama3.2:3b (padrão): em CPU (PC de casa), 23/23 intenções corretas, média de cerca de 3 s por pedido (a 1ª chamada leva cerca de 45 s para carregar o modelo); no notebook do curso com GPU (RTX 4050, 6 GB), 35/35 corretas (já com o cadastro e a atualização de livros), média de 0,5 s (1ª chamada cerca de 3 a 6 s);
+   -14.2 qwen3.5:2b (alternativo): 10/11 corretas no teste inicial, cerca de 17 s por pedido, e confundiu "saiu para entrega" com "entregue";
+   -14.3 sem a regra de conferência, o llama3.2:3b errou 3 de 14 variações sobre a situação de entrega, o que mostra o limite de um modelo pequeno e o ganho de combinar LLM com regras; ao acrescentar os exemplos de cadastro no prompt, o modelo passou a errar 2 frases que acertava antes ("me vê 3 exemplares…" virou consulta e "pedido 1 enviado pela transportadora" virou entrada de estoque); e "O cliente recebeu o pedido 1" (com maiúscula) virou consulta; foi corrigido deixando um único exemplo de cadastro no fim do prompt e reforçando a regra de conferência (uma afirmação sobre o "pedido N" com palavras de uma única situação é atualização; perguntas não mudam nada), por isso o teste_llm deve ser rodado de novo a cada mudança no prompt;
+   -14.4 vantagens: só 1 chamada ao LLM por pedido (os outros agentes usam regras), por isso o sistema roda em CPU; falhas não deixam o banco inconsistente (compensação testada); cada agente é testável isoladamente;
+   -14.5 desvantagens: mais componentes e mensagens que a versão com 1 agente; as respostas ao cliente são textos fixos (menos naturais); o modelo pequeno depende de exemplos no prompt.
 
 15. Quais são as limitações e possíveis melhorias?
 R:
-   15.1 limitações: o Atendimento não lembra os turnos anteriores (ex.: "cancele aquele pedido" sem o número); um cliente por vez; sem login nem pagamento real; não cadastra livros novos pelo chat; não há controle de quem pode mudar a situação do pedido (cliente ou funcionário);
-   15.2 melhorias: memória da conversa (checkpointer do LangGraph), LLM também para redigir as respostas (com GPU), cadastro de livros pelo chat, perfis de usuário (cliente/funcionário), agentes em processos separados e mais testes automatizados.
+   -15.1 limitações: o Atendimento não lembra os turnos anteriores (ex.: "cancele aquele pedido" sem o número); um cliente por vez; sem login nem pagamento real; não há controle de quem pode mudar a situação do pedido ou cadastrar livros (cliente ou funcionário); não é possível remover livros do catálogo;
+   -15.2 melhorias: memória da conversa (checkpointer do LangGraph), LLM também para redigir as respostas (com GPU), remoção de livros, perfis de usuário (cliente/funcionário), agentes em processos separados e mais testes automatizados.
 
 
 ***Dia 11 e 15 serão as defesas.***

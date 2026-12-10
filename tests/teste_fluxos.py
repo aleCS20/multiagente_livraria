@@ -5,6 +5,8 @@ O banco é restaurado no início e no fim.
 """
 import asyncio
 
+from fastmcp.exceptions import ToolError
+
 from src.agentes.llm import Intencao, Item
 from src.agentes.mcp_cliente import ClienteMCP
 from src.banco import repositorio as repo
@@ -21,6 +23,16 @@ INTENCOES = {
     "cancelar 1": Intencao(acao="cancelar_pedido", pedido_id=1),
     "cancelar 2": Intencao(acao="cancelar_pedido", pedido_id=2),
     "repor": Intencao(acao="repor_estoque", itens=[Item(titulo="sagarana", quantidade=10)]),
+    "cadastrar": Intencao(acao="cadastrar_livro", itens=[Item(titulo="O Primo Basílio", quantidade=6)], preco=45.90),
+    "cadastrar repetido": Intencao(acao="cadastrar_livro", itens=[Item(titulo="Dom Casmurro", quantidade=3)], preco=39.90),
+    "cadastrar sem preço": Intencao(acao="cadastrar_livro", itens=[Item(titulo="Dom Quixote", quantidade=3)]),
+    "comprar livro novo": Intencao(acao="comprar", itens=[Item(titulo="primo basilio", quantidade=2)]),
+    "novo preço": Intencao(acao="atualizar_livro", itens=[Item(titulo="primo basílio")], preco=50.00),
+    "corrigir estoque": Intencao(acao="atualizar_livro", itens=[Item(titulo="Iracema")], estoque=7),
+    "preço e estoque": Intencao(acao="atualizar_livro", itens=[Item(titulo="o alienista")], preco=25.00, estoque=3),
+    "atualizar sem dados": Intencao(acao="atualizar_livro", itens=[Item(titulo="Iracema")]),
+    "atualizar inexistente": Intencao(acao="atualizar_livro", itens=[Item(titulo="dom quixote")], preco=59.90),
+    "cancelar 3": Intencao(acao="cancelar_pedido", pedido_id=3),
     "total": Intencao(acao="total_vendas"),
     "sem numero": Intencao(acao="cancelar_pedido"),
 }
@@ -91,6 +103,44 @@ async def main():
 
         e = await rodar(mcp, "repor")
         assert repo.obter_livro("sagarana")["estoque"] == 14
+
+        # Cadastro de livro novo: entra no catálogo e já pode ser vendido.
+        e = await rodar(mcp, "cadastrar")
+        assert caminho(e) == "cliente → atendimento → estoque → atendimento → cliente"
+        assert repo.obter_livro("o primo basílio") == {"preco_unitario": 45.90, "estoque": 6}
+        e = await rodar(mcp, "cadastrar repetido")  # já existe: recusa e indica a entrada de estoque
+        assert "já está no catálogo" in e["resposta"]
+        assert repo.obter_livro("dom casmurro") == {"preco_unitario": 39.90, "estoque": 10}
+        e = await rodar(mcp, "cadastrar sem preço")  # o Atendimento pergunta antes de acionar o Estoque
+        assert caminho(e) == "cliente → atendimento → cliente" and repo.obter_livro("dom quixote") is None
+        e = await rodar(mcp, "comprar livro novo")
+        assert "Venda concluída" in e["resposta"] and repo.obter_livro("o primo basílio")["estoque"] == 4
+        try:  # regras do servidor: preço e quantidade válidos
+            await mcp.chamar("estoque", "cadastrar_livro", {"titulo": "Dom Quixote", "preco_unitario": 0})
+            raise AssertionError("deveria recusar preço zero")
+        except ToolError as erro:
+            print("\n### preço zero recusado ->", erro)
+
+        # Atualização de livro: preço e/ou estoque exato.
+        e = await rodar(mcp, "novo preço")
+        assert caminho(e) == "cliente → atendimento → estoque → atendimento → cliente"
+        assert repo.obter_livro("o primo basílio") == {"preco_unitario": 50.00, "estoque": 4}
+        e = await rodar(mcp, "cancelar 3")  # vendido a 45,90: o estorno usa o valor da venda, não o preço novo
+        assert "R$ 91,80 estornados" in e["resposta"] and repo.total_vendas()["liquido"] == 0
+        e = await rodar(mcp, "corrigir estoque")  # valor exato (9 -> 7), não soma
+        assert repo.obter_livro("iracema") == {"preco_unitario": 22.00, "estoque": 7}
+        e = await rodar(mcp, "preço e estoque")
+        assert repo.obter_livro("o alienista") == {"preco_unitario": 25.00, "estoque": 3}
+        assert "R$ 24,50 → **R$ 25,00**" in e["resposta"] and "8 → **3**" in e["resposta"]
+        e = await rodar(mcp, "atualizar sem dados")  # o Atendimento pergunta antes de acionar o Estoque
+        assert caminho(e) == "cliente → atendimento → cliente"
+        e = await rodar(mcp, "atualizar inexistente")
+        assert "não encontrado" in e["resposta"] and repo.obter_livro("dom quixote") is None
+        try:  # regra do servidor: estoque não pode ser negativo
+            await mcp.chamar("estoque", "atualizar_livro", {"titulo": "iracema", "estoque": -1})
+            raise AssertionError("deveria recusar estoque negativo")
+        except ToolError as erro:
+            print("\n### estoque negativo recusado ->", erro)
         await rodar(mcp, "total")
         e = await rodar(mcp, "sem numero")
         assert e["resposta"] == "Qual é o número do pedido?"

@@ -1,4 +1,4 @@
-"""Agente Estoque (regras, sem LLM): consulta, baixa, devolução e entrada de livros.
+"""Agente Estoque (regras, sem LLM): consulta, cadastro de livro novo, atualização de preço/estoque, baixa, devolução e entrada de livros.
 
 Veta a venda quando falta livro: o fluxo para aqui e Logística/Financeiro não são acionados.
 """
@@ -34,6 +34,16 @@ async def agente_estoque(estado: Estado, config: RunnableConfig) -> dict:
         ok, r = await usar_tool(config, EU, "repor_estoque", dados)
         resposta = ("reposto", {"livros": r}) if ok else ("recusado", {"motivo": r})
         return {"mensagens": [mensagem(EU, "atendimento", *resposta, "repor_estoque")]}
+
+    if tipo == "cadastrar":
+        ok, r = await usar_tool(config, EU, "cadastrar_livro", dados)
+        resposta = ("cadastrado", {"livros": r}) if ok else ("recusado", {"motivo": r})
+        return {"mensagens": [mensagem(EU, "atendimento", *resposta, "cadastrar_livro")]}
+
+    if tipo == "atualizar_livro":
+        ok, r = await usar_tool(config, EU, "atualizar_livro", dados)
+        resposta = ("livro_atualizado", r) if ok else ("recusado", {"motivo": r})
+        return {"mensagens": [mensagem(EU, "atendimento", *resposta, "atualizar_livro")]}
 
     if tipo == "devolver_livros":  # cancelamento: Logística -> Estoque -> Financeiro
         ok, r = await usar_tool(config, EU, "devolver_estoque", {"itens": dados["itens"]})

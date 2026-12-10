@@ -5,6 +5,8 @@
 2. Recebe o resultado dos agentes e responde ao cliente.
 3. Coordena a compensação (saga): se um passo da venda falha, manda desfazer os anteriores.
 """
+import re
+
 import httpx
 from langchain_core.runnables import RunnableConfig
 from pydantic import ValidationError
@@ -18,7 +20,7 @@ TENTATIVAS_LLM = 2
 
 AJUDA = (
     "Posso ajudar com: compras de livros, preço e estoque, situação de pedidos, "
-    "cancelamentos, entrada de livros no estoque e o total de vendas. "
+    "cancelamentos, cadastro de livro novo, atualização de preço/estoque, entrada de livros no estoque e o total de vendas. "
     "Ex.: \"Quero 2 Dom Casmurro\" ou \"Como está o pedido 1?\""
 )
 
@@ -53,15 +55,68 @@ PALAVRAS_SITUACAO = {
 }
 
 
+ACOES_CORRIGIVEIS = {"comprar", "consultar_livro", "repor_estoque", "cadastrar_livro", "atualizar_livro", "consultar_pedido"}
+NUMERO_PEDIDO = re.compile(r"\bpedido\s*(?:n[º°o.]?\s*)?(\d+)")
+PERGUNTA = re.compile(r"\?|\b(como|onde|qual|quando|já|ja|será|sera|foi mesmo)\b")
+
+
 def _conferir_situacao(texto: str, intencao: Intencao) -> Intencao:
-    """Regra que confere o LLM pequeno: se o texto tiver palavras de uma única situação, ela vale."""
-    if intencao.acao != "atualizar_pedido":
-        return intencao
+    """Regras que conferem o LLM pequeno nas mudanças de situação do pedido.
+
+    1. Se o texto tiver palavras de uma única situação, ela vale.
+    2. Uma AFIRMAÇÃO sobre o "pedido N" com palavras de uma única situação é uma atualização,
+       mesmo que o LLM tenha escolhido outra ação (ex.: "Cliente recebeu o pedido 3" como
+       consulta, ou "pedido 1 enviado pela transportadora" como entrada de estoque).
+       Perguntas ("?", "como", "onde", "já"...) não mudam nada e ficam como estão.
+    """
     texto = texto.lower()
     achadas = [s for s, palavras in PALAVRAS_SITUACAO.items() if any(p in texto for p in palavras)]
-    if len(achadas) == 1:
+    numero = NUMERO_PEDIDO.search(texto)
+    afirmacao = not PERGUNTA.search(texto)
+    if intencao.acao in ACOES_CORRIGIVEIS and numero and len(achadas) == 1 and afirmacao:
+        return Intencao(acao="atualizar_pedido", pedido_id=int(numero.group(1)), situacao=achadas[0])
+    if intencao.acao == "atualizar_pedido" and len(achadas) == 1:
         intencao.situacao = achadas[0]
     return intencao
+
+
+PRECO = re.compile(r"r\$\s*(\d+(?:[.,]\d{1,2})?)|(\d+[.,]\d{2})\b", re.IGNORECASE)
+
+
+def _conferir_preco(texto: str, intencao: Intencao) -> Intencao:
+    """Regra que confere o LLM no cadastro e na atualização: o preço escrito no texto ("R$ 45,90", "59.90") vale."""
+    if intencao.acao not in {"cadastrar_livro", "atualizar_livro"}:
+        return intencao
+    achado = PRECO.search(texto)
+    if achado:
+        intencao.preco = float((achado.group(1) or achado.group(2)).replace(",", "."))
+    return intencao
+
+
+# "estoque de Iracema para 7", "quantidade de sagarana para 10", "estoque 5" (não pega o 23 de "23,00")
+ESTOQUE_EXATO = re.compile(r"\b(?:estoque|quantidade)\b\D{0,30}?(\d+)(?![.,]\d)", re.IGNORECASE)
+
+
+def _conferir_estoque(texto: str, intencao: Intencao) -> Intencao:
+    """Regra que confere o LLM na correção de estoque (valor exato, não soma).
+
+    1. Na atualização de livro, o número que segue "estoque"/"quantidade" é o novo estoque
+       (o modelo pequeno costuma colocá-lo em "quantidade", o campo da compra/entrada).
+    2. Uma AFIRMAÇÃO como "o estoque de Senhora é 3" é atualização, não consulta.
+    """
+    achado = ESTOQUE_EXATO.search(texto)
+    if not achado or not intencao.itens:
+        return intencao
+    if intencao.acao == "consultar_livro" and not PERGUNTA.search(texto.lower()):
+        intencao.acao = "atualizar_livro"
+    if intencao.acao == "atualizar_livro" and intencao.estoque is None:
+        intencao.estoque = int(achado.group(1))
+    return intencao
+
+
+def _conferir(texto: str, intencao: Intencao) -> Intencao:
+    """Todas as regras que conferem a interpretação do LLM."""
+    return _conferir_estoque(texto, _conferir_preco(texto, _conferir_situacao(texto, intencao)))
 
 
 def _despachar(intencao: Intencao) -> tuple[str, str, dict] | str:
@@ -73,11 +128,22 @@ def _despachar(intencao: Intencao) -> tuple[str, str, dict] | str:
         return "Qual é o número do pedido?"
     if acao in {"comprar", "repor_estoque"} and not itens:
         return "Quais livros e quantas unidades?"
+    if acao == "cadastrar_livro" and (not itens or intencao.preco is None):
+        return "Para cadastrar um livro novo, informe título, preço e quantidade. Ex.: \"Cadastre o livro O Primo Basílio, preço R$ 45,90, 6 unidades\""
 
     if acao == "comprar":
         return "estoque", "venda", {"itens": itens}
     if acao == "consultar_livro":
         return "estoque", "consultar_livros", {"titulo": intencao.itens[0].titulo if intencao.itens else None}
+    if acao == "cadastrar_livro":
+        item = intencao.itens[0]
+        return "estoque", "cadastrar", {"titulo": item.titulo, "preco_unitario": intencao.preco, "quantidade": item.quantidade}
+    if acao == "atualizar_livro":
+        if not itens or (intencao.preco is None and intencao.estoque is None):
+            return "Para atualizar um livro, informe o título e o novo preço e/ou a quantidade em estoque. Ex.: \"Atualize o preço de O Alienista para R$ 25,00\""
+        return "estoque", "atualizar_livro", {
+            "titulo": intencao.itens[0].titulo, "preco_unitario": intencao.preco, "estoque": intencao.estoque,
+        }
     if acao == "repor_estoque":
         item = intencao.itens[0]
         return "estoque", "repor", {"titulo": item.titulo, "quantidade": item.quantidade}
@@ -112,6 +178,21 @@ def _redigir(tipo: str, d: dict) -> str:
         linhas = [f"- {_titulo(t)}: {_reais(l['preco_unitario'])} ({l['estoque']} em estoque)" for t, l in livros.items()]
         cabecalho = "Nosso catálogo:\n\n" if len(livros) > 1 else ""
         return cabecalho + "\n".join(linhas)
+    if tipo == "cadastrado":
+        (titulo, livro), = d["livros"].items()
+        return (
+            f"Livro cadastrado: {_titulo(titulo)} — {_reais(livro['preco_unitario'])}, "
+            f"{livro['estoque']} em estoque."
+        )
+    if tipo == "livro_atualizado":
+        antes, depois = d["antes"], d["depois"]
+        mudancas = []
+        if antes["preco_unitario"] != depois["preco_unitario"]:
+            mudancas.append(f"preço {_reais(antes['preco_unitario'])} → **{_reais(depois['preco_unitario'])}**")
+        if antes["estoque"] != depois["estoque"]:
+            mudancas.append(f"estoque {antes['estoque']} → **{depois['estoque']}**")
+        detalhe = "; ".join(mudancas) or "nenhum dado mudou (os valores já eram esses)"
+        return f"{_titulo(d['titulo'])} atualizado: {detalhe}."
     if tipo == "reposto":
         (titulo, livro), = d["livros"].items()
         return f"Entrada registrada: {_titulo(titulo)} agora tem {livro['estoque']} unidades."
@@ -151,7 +232,8 @@ async def agente_atendimento(estado: Estado, config: RunnableConfig) -> dict:
         intencao, erro = await _entender(msg["conteudo"]["texto"], config)
         if erro:
             return _responder(erro)
-        destino = _despachar(_conferir_situacao(msg["conteudo"]["texto"], intencao))
+        texto = msg["conteudo"]["texto"]
+        destino = _despachar(_conferir(texto, intencao))
         if isinstance(destino, str):
             return _responder(destino)
         para, tipo, conteudo = destino

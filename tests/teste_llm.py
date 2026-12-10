@@ -6,11 +6,12 @@ Para o modelo alternativo, defina MODELO=qwen3.5:2b no .env.
 import asyncio
 import time
 
-from src.agentes.atendimento import _conferir_situacao
+from src.agentes.atendimento import _conferir
 from src.agentes.llm import interpretar
 from src.config import MODELO
 
-# (frase, ação esperada, situação esperada ou None)
+# (frase, ação esperada, valor esperado ou None)
+# valor: a situação (pedido), o preço (cadastro) ou um dict com os campos (atualização de livro)
 CASOS = [
     # compras e livros
     ("Quero comprar 2 Dom Casmurro e um Iracema", "comprar", None),
@@ -23,7 +24,7 @@ CASOS = [
     ("Como está o meu pedido 1?", "consultar_pedido", None),
     ("onde está meu pedido 1?", "consultar_pedido", None),
     ("meu pedido 1 já foi entregue?", "consultar_pedido", None),
-    # pedido a caminho
+    ("como está o pedido 1", "consultar_pedido", None),  # pergunta sem "?"    # pedido a caminho
     ("O pedido 1 saiu para entrega", "atualizar_pedido", "em trânsito"),
     ("o pedido 1 está a caminho", "atualizar_pedido", "em trânsito"),
     ("despachei o pedido 1", "atualizar_pedido", "em trânsito"),
@@ -32,13 +33,26 @@ CASOS = [
     ("pedido 2 foi entregue ao cliente", "atualizar_pedido", "entregue"),
     ("o pedido 1 chegou ao cliente", "atualizar_pedido", "entregue"),
     ("o cliente recebeu o pedido 1", "atualizar_pedido", "entregue"),
+    ("O cliente recebeu o pedido 1", "atualizar_pedido", "entregue"),
+    ("Cliente recebeu o pedido 3", "atualizar_pedido", "entregue"),
     ("marque o pedido 1 como entregue", "atualizar_pedido", "entregue"),
     # cancelamento
     ("Quero cancelar o pedido 3", "cancelar_pedido", None),
     ("desisti do pedido 1", "cancelar_pedido", None),
     ("não quero mais o pedido 2", "cancelar_pedido", None),
-    # outros
+    # estoque: entrada de livro já cadastrado x cadastro de livro novo (situação = preço esperado)
     ("Chegaram 5 unidades de Sagarana", "repor_estoque", None),
+    ("Cadastre o livro O Primo Basílio, preço R$ 45,90, 6 unidades", "cadastrar_livro", 45.90),
+    ("novo livro: Dom Quixote, R$ 59,90, 3 exemplares", "cadastrar_livro", 59.90),
+    ("adicione ao catálogo Os Sertões por 52,00 com 4 unidades", "cadastrar_livro", 52.00),
+    # atualização de livro já cadastrado: preço e/ou estoque exato (não soma)
+    ('atualize o preço do livro, "O alienista", 25.00.', "atualizar_livro", {"preco": 25.00, "estoque": None}),
+    ("o preço de Dom Casmurro agora é R$ 42,00", "atualizar_livro", {"preco": 42.00, "estoque": None}),
+    ("Dom Casmurro passa a custar 42,00", "atualizar_livro", {"preco": 42.00, "estoque": None}),
+    ("corrija o estoque de Iracema para 7 unidades", "atualizar_livro", {"preco": None, "estoque": 7}),
+    ("o estoque de Senhora é 3", "atualizar_livro", {"preco": None, "estoque": 3}),
+    ("altere o livro Iracema: preço R$ 23,00 e estoque 5", "atualizar_livro", {"preco": 23.00, "estoque": 5}),
+    # outros
     ("Qual o total de vendas?", "total_vendas", None),
     ("Bom dia, tudo bem?", "outro", None),
 ]
@@ -50,9 +64,13 @@ async def main():
     for texto, acao, situacao in CASOS:
         inicio = time.perf_counter()
         try:
-            r = _conferir_situacao(texto, await interpretar(texto))
+            r = _conferir(texto, await interpretar(texto))
             obtido = r.model_dump(exclude_defaults=True)
-            ok = r.acao == acao and (situacao is None or r.situacao == situacao)
+            if isinstance(situacao, dict):
+                confere = all(getattr(r, campo) == valor for campo, valor in situacao.items())
+            else:
+                confere = situacao is None or (r.preco if acao == "cadastrar_livro" else r.situacao) == situacao
+            ok = r.acao == acao and confere
         except Exception as e:
             obtido, ok = f"ERRO {type(e).__name__}: {e}", False
         tempos.append(time.perf_counter() - inicio)

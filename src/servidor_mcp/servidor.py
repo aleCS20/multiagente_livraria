@@ -3,7 +3,8 @@
 Cada tool tem a tag do agente dono; src/agentes/mcp_cliente.py só deixa cada agente
 chamar as tools da sua tag.
 
-    estoque    -> consultar_livros, baixar_estoque, devolver_estoque, repor_estoque
+    estoque    -> consultar_livros, cadastrar_livro, atualizar_livro, baixar_estoque, devolver_estoque,
+                  repor_estoque
     logistica  -> criar_pedido, consultar_pedido, listar_pedidos, atualizar_situacao
     financeiro -> registrar_venda, estornar_venda, total_vendas
 
@@ -80,6 +81,52 @@ def consultar_livros(titulo: str | None = None) -> dict[str, dict]:
         chave = _buscar_titulo(titulo)
         return {chave: repo.obter_livro(chave)}
     return repo.listar_livros()
+
+
+@mcp.tool(tags={"estoque"})
+def cadastrar_livro(titulo: str, preco_unitario: float, quantidade: int = 0) -> dict[str, dict]:
+    """Cadastra um livro novo no catálogo, com preço unitário e estoque inicial.
+
+    Recusa título vazio, preço <= 0, quantidade negativa e livro já cadastrado
+    (para somar unidades a um livro existente, use repor_estoque).
+    """
+    titulo = " ".join(titulo.split()).lower()
+    if not titulo:
+        raise ValueError("Informe o título do livro.")
+    if preco_unitario <= 0:
+        raise ValueError("O preço unitário deve ser maior que zero.")
+    if quantidade < 0:
+        raise ValueError("A quantidade inicial não pode ser negativa.")
+    alvo = _sem_artigo(_sem_acento(titulo))
+    for existente in repo.listar_livros():
+        if _sem_artigo(_sem_acento(existente)) == alvo:
+            raise ValueError(
+                f"'{existente}' já está no catálogo. Para somar unidades, registre uma entrada "
+                f"(ex.: \"Chegaram 5 unidades de {existente}\")."
+            )
+    repo.cadastrar_livro(titulo, round(preco_unitario, 2), quantidade)
+    return {titulo: repo.obter_livro(titulo)}
+
+
+@mcp.tool(tags={"estoque"})
+def atualizar_livro(titulo: str, preco_unitario: float | None = None, estoque: int | None = None) -> dict:
+    """Altera dados de um livro já cadastrado: o preço unitário e/ou o estoque (valor exato,
+    ex.: correção após contagem; para somar uma entrada de livros, use repor_estoque).
+
+    Vendas já registradas não mudam: cada venda guarda o próprio valor.
+    """
+    if preco_unitario is None and estoque is None:
+        raise ValueError("Informe o novo preço e/ou a nova quantidade em estoque.")
+    if preco_unitario is not None and preco_unitario <= 0:
+        raise ValueError("O preço unitário deve ser maior que zero.")
+    if estoque is not None and estoque < 0:
+        raise ValueError("O estoque não pode ser negativo.")
+    chave = _buscar_titulo(titulo)
+    antes = repo.obter_livro(chave)
+    repo.atualizar_livro(
+        chave, round(preco_unitario, 2) if preco_unitario is not None else None, estoque
+    )
+    return {"titulo": chave, "antes": antes, "depois": repo.obter_livro(chave)}
 
 
 @mcp.tool(tags={"estoque"})

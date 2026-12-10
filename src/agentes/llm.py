@@ -17,6 +17,8 @@ class Intencao(BaseModel):
     acao: Literal[
         "comprar",
         "consultar_livro",
+        "cadastrar_livro",
+        "atualizar_livro",
         "consultar_pedido",
         "atualizar_pedido",
         "cancelar_pedido",
@@ -26,6 +28,8 @@ class Intencao(BaseModel):
     ]
     itens: list[Item] = Field(default_factory=list)
     pedido_id: int | None = None
+    preco: float | None = Field(default=None, description="preço unitário em reais (cadastrar_livro/atualizar_livro)")
+    estoque: int | None = Field(default=None, ge=0, description="nova quantidade exata em estoque (só atualizar_livro)")
     situacao: Literal["em trânsito", "entregue"] | None = None
 
 
@@ -33,6 +37,8 @@ INSTRUCOES = """Você classifica o pedido de um cliente de uma livraria. Respond
 Ações:
 - comprar: o cliente quer comprar livros (itens com título e quantidade; quantidade padrão 1).
 - consultar_livro: perguntar preço/estoque de um livro (itens com o título) ou ver o catálogo (itens vazio).
+- cadastrar_livro: incluir no catálogo um livro NOVO (itens com título e quantidade inicial; preco em reais).
+- atualizar_livro: mudar o preço e/ou corrigir a quantidade exata em estoque de um livro JÁ cadastrado (itens com o título; preco e/ou estoque).
 - consultar_pedido: situação de um pedido (pedido_id).
 - atualizar_pedido: mudar a situação de um pedido para "em trânsito" ou "entregue" (pedido_id, situacao).
 - cancelar_pedido: cancelar um pedido (pedido_id).
@@ -52,6 +58,9 @@ Exemplos:
 "cancele o pedido 4" -> {"acao":"cancelar_pedido","pedido_id":4}
 "desisti da compra, pedido 6" -> {"acao":"cancelar_pedido","pedido_id":6}
 "chegaram 10 unidades de sagarana" -> {"acao":"repor_estoque","itens":[{"titulo":"sagarana","quantidade":10}]}
+"cadastre o livro O Primo Basílio, preço R$ 45,90, 6 unidades" -> {"acao":"cadastrar_livro","itens":[{"titulo":"O Primo Basílio","quantidade":6}],"preco":45.90}
+"atualize o preço de dom casmurro para 42,00" -> {"acao":"atualizar_livro","itens":[{"titulo":"dom casmurro","quantidade":1}],"preco":42.00}
+"corrija o estoque de iracema para 7 unidades" -> {"acao":"atualizar_livro","itens":[{"titulo":"iracema","quantidade":1}],"estoque":7}
 "quanto já vendemos?" -> {"acao":"total_vendas"}"""
 
 

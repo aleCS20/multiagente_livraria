@@ -110,6 +110,24 @@ def obter_livro(titulo: str) -> dict | None:
     return {"preco_unitario": linha[0], "estoque": linha[1]} if linha else None
 
 
+def cadastrar_livro(titulo: str, preco_unitario: float, estoque: int) -> None:
+    """Insere um livro novo. A chave primária (titulo) impede cadastro duplicado."""
+    with _conexao() as conn:
+        conn.execute(
+            "INSERT INTO livros (titulo, preco_unitario, estoque) VALUES (?, ?, ?)",
+            (titulo, preco_unitario, estoque),
+        )
+
+
+def atualizar_livro(titulo: str, preco_unitario: float | None = None, estoque: int | None = None) -> None:
+    """Altera o preço e/ou o estoque (valor exato) de um livro já cadastrado."""
+    with _conexao() as conn:
+        if preco_unitario is not None:
+            conn.execute("UPDATE livros SET preco_unitario = ? WHERE titulo = ?", (preco_unitario, titulo))
+        if estoque is not None:
+            conn.execute("UPDATE livros SET estoque = ? WHERE titulo = ?", (estoque, titulo))
+
+
 def baixar_estoque(itens: dict[str, int]) -> None:
     """Subtrai as quantidades numa única transação. O CHECK (estoque >= 0) impede estoque negativo."""
     with _conexao() as conn:
