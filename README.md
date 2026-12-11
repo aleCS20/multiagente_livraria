@@ -160,7 +160,7 @@ R:
 R: A falha fica isolada e vira mensagem: Ollama fora do ar ou resposta inválida do LLM geram aviso ao cliente sem alterar dados; se um agente falha no meio da venda, o Atendimento desfaz os passos já feitos em ordem inversa (padrão saga) e nada é cobrado.
 
 11. Quais conceitos estudados foram aplicados?
-R: Arquitetura supervisor, mensagens entre agentes, LangGraph (estado e roteamento), tools via MCP, isolamento de falhas e compensação (saga).
+R: Arquitetura supervisor, mensagens entre agentes, LangGraph (estado e roteamento), tools via MCP, isolamento de falhas.
 
 12. Onde esses conceitos aparecem na implementação?
 R:
