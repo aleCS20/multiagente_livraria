@@ -3,8 +3,8 @@
 Cada tool tem a tag do agente dono; src/agentes/mcp_cliente.py só deixa cada agente
 chamar as tools da sua tag.
 
-    estoque    -> consultar_livros, cadastrar_livro, atualizar_livro, baixar_estoque, devolver_estoque,
-                  repor_estoque
+    estoque    -> consultar_livros, cadastrar_livro, atualizar_livro, remover_livro, baixar_estoque,
+                  devolver_estoque, repor_estoque
     logistica  -> criar_pedido, consultar_pedido, listar_pedidos, atualizar_situacao
     financeiro -> registrar_venda, estornar_venda, total_vendas
 
@@ -30,11 +30,14 @@ TRANSICOES = {
 }
 
 
+# ---------- funções auxiliares (não são tools) ----------
+# Minúsculas e sem acentos: "Macunaíma" -> "macunaima".
 def _sem_acento(texto: str) -> str:
     texto = unicodedata.normalize("NFD", texto.lower().strip())
     return "".join(c for c in texto if unicodedata.category(c) != "Mn")
 
 
+# Remove o artigo inicial: "o alienista" -> "alienista".
 def _sem_artigo(texto: str) -> str:
     return re.sub(r"^(o|a|os|as)\s+", "", texto)
 
@@ -43,10 +46,12 @@ def _buscar_titulo(titulo: str) -> str:
     """Acha o título no catálogo, ignorando maiúsculas, acentos e artigo inicial
     ("alienista" = "O Alienista"). Erro com sugestões se não achar."""
     catalogo = list(repo.listar_livros())
+    # 1ª tentativa: comparação exata depois de normalizar os dois lados.
     alvo = _sem_artigo(_sem_acento(titulo))
     for t in catalogo:
         if _sem_artigo(_sem_acento(t)) == alvo:
             return t
+    # Não achou: procura títulos parecidos (erro de digitação) para sugerir ao cliente.
     alvo = _sem_acento(titulo)
     parecidos = difflib.get_close_matches(alvo, [_sem_acento(t) for t in catalogo], n=3, cutoff=0.6)
     sugestoes = [t for t in catalogo if _sem_acento(t) in parecidos]
@@ -54,6 +59,8 @@ def _buscar_titulo(titulo: str) -> str:
     raise ValueError(f"Livro '{titulo}' não encontrado no catálogo.{dica}")
 
 
+# Confere os itens de uma venda/devolução e troca os títulos digitados pelos do catálogo
+# (somando as quantidades se o mesmo livro aparecer duas vezes).
 def _validar_itens(itens: dict[str, int]) -> dict[str, int]:
     if not itens:
         raise ValueError("Informe ao menos um livro.")
@@ -66,12 +73,15 @@ def _validar_itens(itens: dict[str, int]) -> dict[str, int]:
     return normalizados
 
 
+# Busca um pedido ou gera erro se o número não existir.
 def _pedido(pedido_id: int) -> dict:
     pedido = repo.obter_pedido(pedido_id)
     if pedido is None:
         raise ValueError(f"Pedido nº {pedido_id} não encontrado.")
     return pedido
 
+
+# Nas tools abaixo, um "raise ValueError" chega ao agente como recusa (ToolError) com a mensagem.
 
 # ======================= Estoque =======================
 @mcp.tool(tags={"estoque"})
@@ -90,13 +100,16 @@ def cadastrar_livro(titulo: str, preco_unitario: float, quantidade: int = 0) -> 
     Recusa título vazio, preço <= 0, quantidade negativa e livro já cadastrado
     (para somar unidades a um livro existente, use repor_estoque).
     """
+    # Padroniza o título: espaços simples e minúsculas, como os do catálogo.
     titulo = " ".join(titulo.split()).lower()
+    # Validações (regras do Estoque).
     if not titulo:
         raise ValueError("Informe o título do livro.")
     if preco_unitario <= 0:
         raise ValueError("O preço unitário deve ser maior que zero.")
     if quantidade < 0:
         raise ValueError("A quantidade inicial não pode ser negativa.")
+    # Livro repetido (ignorando maiúsculas, acentos e artigo): recusa e orienta a dar entrada.
     alvo = _sem_artigo(_sem_acento(titulo))
     for existente in repo.listar_livros():
         if _sem_artigo(_sem_acento(existente)) == alvo:
@@ -115,6 +128,7 @@ def atualizar_livro(titulo: str, preco_unitario: float | None = None, estoque: i
 
     Vendas já registradas não mudam: cada venda guarda o próprio valor.
     """
+    # Validações: precisa de ao menos um dado novo, e os valores têm de ser válidos.
     if preco_unitario is None and estoque is None:
         raise ValueError("Informe o novo preço e/ou a nova quantidade em estoque.")
     if preco_unitario is not None and preco_unitario <= 0:
@@ -122,11 +136,33 @@ def atualizar_livro(titulo: str, preco_unitario: float | None = None, estoque: i
     if estoque is not None and estoque < 0:
         raise ValueError("O estoque não pode ser negativo.")
     chave = _buscar_titulo(titulo)
+    # Guarda os valores de antes para a resposta mostrar "antes → depois".
     antes = repo.obter_livro(chave)
     repo.atualizar_livro(
         chave, round(preco_unitario, 2) if preco_unitario is not None else None, estoque
     )
     return {"titulo": chave, "antes": antes, "depois": repo.obter_livro(chave)}
+
+
+@mcp.tool(tags={"estoque"})
+def remover_livro(titulo: str) -> dict:
+    """Remove um livro do catálogo.
+
+    Recusa livro inexistente e livro que está num pedido em aberto (pendente ou em trânsito),
+    porque um cancelamento futuro precisaria devolvê-lo ao estoque.
+    """
+    chave = _buscar_titulo(titulo)
+    # Veto do Estoque: o livro ainda pode voltar ao estoque por um cancelamento.
+    abertos = repo.pedidos_abertos_com_livro(chave)
+    if abertos:
+        numeros = ", ".join(f"nº {i}" for i in abertos)
+        raise ValueError(
+            f"'{chave}' está em pedido em aberto ({numeros}). Remova depois da entrega ou do cancelamento."
+        )
+    # Guarda os dados para a resposta e apaga o livro.
+    livro = repo.obter_livro(chave)
+    repo.remover_livro(chave)
+    return {"titulo": chave, **livro}
 
 
 @mcp.tool(tags={"estoque"})
@@ -139,6 +175,7 @@ def baixar_estoque(itens: dict[str, int]) -> dict[str, int]:
         Os itens com os títulos como estão no catálogo.
     """
     venda = _validar_itens(itens)
+    # Confere TODOS os livros antes de baixar qualquer um (veto do Estoque).
     for titulo, quantidade in venda.items():
         disponivel = repo.obter_livro(titulo)["estoque"]
         if disponivel < quantidade:
@@ -154,6 +191,7 @@ def devolver_estoque(itens: dict[str, int]) -> dict[str, int]:
     """Devolve livros ao estoque (pedido cancelado ou compensação de venda que falhou)."""
     devolucao = _validar_itens(itens)
     repo.devolver_estoque(devolucao)
+    # Devolve o estoque atualizado de cada livro.
     return {t: repo.obter_livro(t)["estoque"] for t in devolucao}
 
 
@@ -163,7 +201,7 @@ def repor_estoque(titulo: str, quantidade: int) -> dict[str, dict]:
     if quantidade <= 0:
         raise ValueError("A quantidade de entrada deve ser maior que zero.")
     chave = _buscar_titulo(titulo)
-    repo.devolver_estoque({chave: quantidade})
+    repo.devolver_estoque({chave: quantidade})  # mesma operação de soma usada na devolução
     return {chave: repo.obter_livro(chave)}
 
 
@@ -192,11 +230,13 @@ def atualizar_situacao(pedido_id: int, situacao: str) -> dict:
     """Muda a situação de um pedido, respeitando o fluxo:
     pendente -> em trânsito -> entregue; cancelado só antes de entregue.
     """
+    # Padroniza o texto ("Em transito" -> "em trânsito") e confere se a situação existe.
     situacao = situacao.lower().strip().replace("transito", "trânsito")
     if situacao not in SITUACOES:
         raise ValueError(f"Situação '{situacao}' inválida. Use: {', '.join(SITUACOES)}.")
     pedido = _pedido(pedido_id)
     atual = pedido["situacao"]
+    # Veto da Logística: só aceita as transições previstas em TRANSICOES.
     if situacao not in TRANSICOES[atual]:
         permitidas = ", ".join(sorted(TRANSICOES[atual])) or "nenhuma"
         raise ValueError(
@@ -211,8 +251,9 @@ def atualizar_situacao(pedido_id: int, situacao: str) -> dict:
 @mcp.tool(tags={"financeiro"})
 def registrar_venda(pedido_id: int, itens: dict[str, int]) -> dict:
     """Calcula o valor (preço unitário x quantidade) e registra a venda de um pedido."""
-    _pedido(pedido_id)
+    _pedido(pedido_id)  # o pedido precisa existir (a Logística o cria antes)
     venda = _validar_itens(itens)
+    # Uma linha por livro, com o valor calculado pelo preço atual do catálogo.
     linhas = []
     for titulo, quantidade in venda.items():
         preco = repo.obter_livro(titulo)["preco_unitario"]
@@ -229,10 +270,12 @@ def registrar_venda(pedido_id: int, itens: dict[str, int]) -> dict:
 def estornar_venda(pedido_id: int) -> dict:
     """Estorna (lança valores negativos) tudo o que foi vendido num pedido."""
     linhas = repo.vendas_do_pedido(pedido_id)
+    # Saldo por livro (vendas - estornos anteriores), para não estornar duas vezes.
     saldo: dict[str, tuple[int, float]] = {}
     for titulo, quantidade, valor in linhas:
         q, v = saldo.get(titulo, (0, 0.0))
         saldo[titulo] = (q + quantidade, v + valor)
+    # O estorno usa o valor gravado na venda, não o preço atual do livro.
     estorno = [(t, -q, -round(v, 2)) for t, (q, v) in saldo.items() if q > 0]
     if not estorno:
         raise ValueError(f"Pedido nº {pedido_id} não tem valores a estornar.")
@@ -246,5 +289,6 @@ def total_vendas() -> dict:
     return repo.total_vendas()
 
 
+# Inicia o servidor; o ClienteMCP o abre como processo filho e conversa por stdin/stdout.
 if __name__ == "__main__":
     mcp.run(show_banner=False)  # transporte stdio

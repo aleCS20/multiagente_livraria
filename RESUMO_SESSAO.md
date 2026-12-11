@@ -1,66 +1,67 @@
-# Resumo da sessão de 09/12/2026 (para continuar no notebook do curso)
+# Resumo do projeto até 11/12/2026 (para continuar em sala de aula)
 
-## O que foi feito
-1. **Estrutura `src/` criada e funcionando** (o `README.md` continua sendo a fonte de verdade do projeto):
-   ```
-   src/
-     config.py                 # lê o .env (modelo, num_ctx, banco)
-     banco/repositorio.py      # SQLite em dados/livraria.db: livros, pedidos, vendas
-     servidor_mcp/servidor.py  # FastMCP: 11 tools, cada uma com a tag do agente dono
-     agentes/
-       estado.py               # estado compartilhado + mensagem (de, para, tipo, conteudo)
-       mcp_cliente.py          # 1 conexão MCP; cada agente só chama as tools da sua tag
-       base.py                 # usar_tool: erros viram mensagens (isolamento de falhas)
-       atendimento.py          # supervisor; único com LLM; coordena a compensação (saga)
-       llm.py                  # Ollama + Pydantic (Intencao) + exemplos no prompt
-       estoque.py, logistica.py, financeiro.py   # agentes de regras, sem LLM
-     grafo.py                  # StateGraph: o "para" da última mensagem decide o próximo nó
-     ui/app.py                 # Streamlit: chat, trace das mensagens, painel lateral
-     cli.py                    # conversa pelo terminal
-   tests/teste_fluxos.py       # fluxos sem LLM (confere o banco a cada passo)
-   tests/teste_llm.py          # 23 frases: interpretação + tempo
-   ```
-2. **Decisão:** a venda segue **Atendimento → Estoque → Logística → Financeiro → Atendimento**, porque o pedido precisa existir antes da venda (vendas.pedido_id). O README já está ajustado (6.4 e "fluxo de venda").
-3. **Cancelamento:** Atendimento → Logística (cancela) → Estoque (devolve) → Financeiro (estorna) → Atendimento.
-4. **Compensação (saga):** se a Logística ou o Financeiro falhar no meio da venda, o Atendimento desfaz os passos em ordem inversa. Para demonstrar, use **"Simular falha"** na barra lateral.
-5. **Variações de frase:** o LLM errava 3 de 14 frases sobre a situação de entrega. Corrigido com mais exemplos no prompt, uma regra por palavras-chave (`_conferir_situacao` em `atendimento.py`) e a busca de título ignorando o artigo ("alienista" = "o alienista").
-6. **Ctrl+C no Streamlit:** no Windows, o Streamlit 1.66 às vezes fica parado em "Stopping..." e não encerra (acontece até com um app de uma linha). Duas correções em `src/ui/app.py`:
-   - `_vigiar_encerramento`: percebe o desligamento, fecha a conexão MCP, restaura o banco e encerra (mostra "Livraria encerrada (banco restaurado).");
-   - `_silenciar_erro_conexao_windows`: esconde o `ConnectionResetError [WinError 10054]`, que aparece quando o navegador fecha ou recarrega a página (inofensivo).
-   Se ainda travar, feche o terminal pela lixeira do VS Code.
-7. **README:** preenchidas as instruções de instalação e execução, o roteiro de teste das situações do pedido e as respostas 12 a 15.
+O `README.md` é a fonte de verdade do projeto (instalação, roteiro de teste e respostas da defesa).
 
-## Resultados dos testes (no PC de casa, CPU)
-- `teste_fluxos`: todos passaram.
-- `teste_llm` com **llama3.2:3b** (padrão): 23/23, média de cerca de 3 s por pedido (a 1ª chamada leva cerca de 45 s para carregar o modelo).
-- **qwen3.5:2b**: 10/11 no teste inicial, cerca de 17 s por pedido. Por isso o padrão é o llama.
-- Interface Streamlit testada: venda, consulta, mudança de situação e cancelamento OK.
+## Situação atual: projeto completo
+- 4 agentes num grafo LangGraph: **Atendimento** (supervisor, único com LLM), **Estoque**, **Logística** e **Financeiro** (regras).
+- Servidor MCP com **14 tools**; cada agente só chama as tools da sua tag.
+- Interface Streamlit (chat + trace das mensagens + painel) e conversa pelo terminal (`python -m src.cli`).
+- Todos os arquivos de código estão comentados, trecho a trecho, em português.
 
-## Preparar o notebook do curso
-Siga **"Rodando o Projeto"** no início do `README.md`. Resumo:
+### Papel de cada agente
+| Agente | Responsabilidade | Tools |
+|---|---|---|
+| Atendimento | Entende o pedido (LLM + regras de conferência), aciona o agente certo, responde ao cliente e coordena a compensação (saga) | — |
+| Estoque | CRUD de livros e estoque: consultar, cadastrar, atualizar (preço/estoque exato), **remover**, baixa, entrada e devolução | 7 |
+| Logística | Só as entregas: cria o pedido e reporta a situação (pendente → em trânsito → entregue; cancelado só antes de entregue) | 4 |
+| Financeiro | Registra vendas e estornos e informa o total | 3 |
+
+### Fluxos
+- Venda: Atendimento → Estoque (baixa) → Logística (cria o pedido) → Financeiro (registra) → Atendimento.
+- Cancelamento: Atendimento → Logística (cancela) → Estoque (devolve) → Financeiro (estorna) → Atendimento.
+- Falha no meio da venda: o Atendimento desfaz os passos em ordem inversa (botão **Simular falha** na barra lateral).
+
+## O que foi feito em cada sessão
+- **08 e 09/12 (PC de casa):** estrutura `src/`, agentes, servidor MCP, grafo, interface, testes, compensação (saga) e correção do Ctrl+C do Streamlit no Windows.
+- **10/12 (notebook do curso):**
+  - testes rodados no notebook;
+  - novas tools `cadastrar_livro` e `atualizar_livro`;
+  - regras que conferem o LLM no preço ("R$ 45,90") e no estoque exato;
+  - roteiro do README ampliado até o passo 15.
+- **11/12 (PC de casa):**
+  - comentários em todos os códigos (só comentários: a lógica não mudou);
+  - nova tool `remover_livro`, completando o CRUD do Estoque. Ela **recusa** remover um livro que está num pedido pendente ou em trânsito;
+  - README: papéis dos agentes corrigidos, respostas 1 a 15 resumidas e roteiro ampliado até o passo 18 (remoção).
+
+## Resultados dos testes (11/12)
+| Teste | Resultado |
+|---|---|
+| `python -m tests.teste_fluxos` (sem LLM) | Todos passaram |
+| `python -m tests.teste_llm` (llama3.2:3b, CPU) | **38/38**; ~4,5 s por pedido (1ª chamada ~1 min) |
+| Roteiro do README (18 passos) com o LLM real | Todos com a resposta esperada |
+| Notebook do curso com GPU (10/12) | 35/35, ~0,5 s por pedido |
+| qwen3.5:2b (alternativo) | 10/11, ~17 s por pedido |
+
+## Rodar em sala de aula
+Siga **"Rodando o Projeto"** no início do `README.md`. Resumo (PowerShell):
 ```
-git clone <url-do-repositorio> multiagente_livraria
-cd multiagente_livraria
-ollama pull llama3.2:3b
-python -m venv .venv
+git pull
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env
 python -m tests.teste_fluxos
 python -m tests.teste_llm
 python -m streamlit run src/ui/app.py
 ```
-Observações:
-- O `.env` e a pasta `dados/` não vão para o GitHub (estão no `.gitignore`). Por isso é preciso copiar o `.env.example`; o banco é criado sozinho.
-- O tempo no notebook pode ser diferente do PC de casa. Anote os resultados do `teste_llm` para usar na resposta 14 do README.
+- Num computador novo: `git clone`, `python -m venv .venv`, `ollama pull llama3.2:3b` e `copy .env.example .env` (o `.env` e a pasta `dados/` não vão para o GitHub).
+- Antes da demonstração, clique em **Nova sessão** (o banco volta ao original e os pedidos voltam a contar do nº 1).
+- Se o Ctrl+C não encerrar o Streamlit, feche o terminal pela lixeira do VS Code.
 
 ## Próximos passos
-1. Rodar os dois testes e o roteiro do README ("Roteiro de teste: situações do pedido") no notebook.
-2. Revisar as respostas 12 a 15 do README e ajustar os tempos, se mudarem no notebook.
-3. Ensaiar a demonstração: venda → a caminho → entregue → cancelamento recusado → nova venda → cancelamento com estorno → "Simular falha" (compensação).
-4. Depois da versão final: apagar `projeto_livraria/` (versão antiga, só referência) e `exemplo_diretorio.md`.
-5. Defesas: **11/12** e **15/12**.
+1. Commit e push das mudanças de 11/12 (feito pelo usuário).
+2. Ensaiar a demonstração com o roteiro do README (passos 1 a 18) e o **Simular falha**.
+3. Se o prompt do LLM (`src/agentes/llm.py`) mudar, rodar o `teste_llm` de novo: o modelo pequeno muda de comportamento com os exemplos.
+4. Defesas: **11/12** e **15/12**.
 
 ## Como retomar com o Claude Code
 Abra o Claude Code na pasta do projeto e peça:
-> "Leia o RESUMO_SESSAO.md e o README.md e vamos continuar os testes do projeto multiagentes."
+> "Leia o RESUMO_SESSAO.md, o README.md e o arquivo exportado mais recente, e vamos continuar o projeto multiagentes."

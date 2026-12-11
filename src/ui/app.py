@@ -24,8 +24,12 @@ from src.grafo import atender  # noqa: E402
 
 st.set_page_config(page_title="Livraria multiagente", page_icon="📚", layout="wide")
 
+# Ícone de cada participante, usado no chat e no trace das mensagens.
 ICONES = {"cliente": "🧑", "atendimento": "💬", "estoque": "📦", "logistica": "🚚", "financeiro": "💰"}
 
+
+# ---------- recursos criados uma única vez (st.cache_resource) ----------
+# O Streamlit roda o script de novo a cada clique; o cache evita recriar o loop e a conexão MCP.
 
 @st.cache_resource
 def _loop():
@@ -35,6 +39,7 @@ def _loop():
     return loop
 
 
+# Executa uma função assíncrona (grafo, tools MCP) no loop acima e espera o resultado.
 def rodar(coro):
     return asyncio.run_coroutine_threadsafe(coro, _loop()).result()
 
@@ -59,6 +64,7 @@ def _vigiar_encerramento() -> None:
     from streamlit.runtime.runtime import RuntimeState
 
     def vigiar():
+        # Espera o Streamlit começar a desligar (verifica a cada 0,5 s).
         while Runtime.instance().state not in (RuntimeState.STOPPING, RuntimeState.STOPPED):
             time.sleep(0.5)
         time.sleep(1)  # dá ao Streamlit a chance de terminar sozinho
@@ -71,7 +77,7 @@ def _vigiar_encerramento() -> None:
         except Exception:
             pass
         print("\nLivraria encerrada (banco restaurado).", flush=True)
-        os._exit(0)
+        os._exit(0)  # encerra o processo inteiro, mesmo com threads ainda ativas
 
     threading.Thread(target=vigiar, name="vigia-encerramento", daemon=True).start()
 
@@ -83,10 +89,12 @@ def _silenciar_erro_conexao_windows() -> None:
         return
     from asyncio.proactor_events import _ProactorBasePipeTransport
 
+    # Guarda a função original do asyncio (e não aplica o ajuste duas vezes nos reruns).
     original = _ProactorBasePipeTransport._call_connection_lost
     if getattr(original, "_silenciado", False):
         return
 
+    # Versão que chama a original e, se der o ConnectionResetError, termina a limpeza em silêncio.
     def sem_erro(self, exc):
         try:
             original(self, exc)
@@ -101,6 +109,7 @@ def _silenciar_erro_conexao_windows() -> None:
                 self._server = None
             self._called_connection_lost = True
 
+    # Substitui a função do asyncio pela versão acima.
     sem_erro._silenciado = True
     _ProactorBasePipeTransport._call_connection_lost = sem_erro
 
@@ -108,10 +117,12 @@ def _silenciar_erro_conexao_windows() -> None:
 _silenciar_erro_conexao_windows()
 
 
+# ---------- funções de exibição ----------
 def _md(texto: str) -> str:
     return texto.replace("$", "\\$")  # senão "R$ ... R$" vira fórmula LaTeX
 
 
+# Trace do turno: lista numerada "remetente → destinatário · tipo · tool" e o conteúdo em JSON.
 def _trace(mensagens: list[dict]) -> None:
     linhas = []
     for i, m in enumerate(mensagens, 1):
@@ -125,6 +136,7 @@ def _trace(mensagens: list[dict]) -> None:
         st.json(mensagens, expanded=False)
 
 
+# Mostra uma fala do chat; nas respostas, inclui o expander com o trace e o tempo gasto.
 def _mostrar(item: dict) -> None:
     with st.chat_message(item["role"], avatar=ICONES["cliente" if item["role"] == "user" else "atendimento"]):
         st.markdown(_md(item["content"]))
@@ -133,6 +145,8 @@ def _mostrar(item: dict) -> None:
                 _trace(item["mensagens"])
 
 
+# ---------- início da página ----------
+# Conexão MCP, vigia do Ctrl+C e histórico do chat (guardado na sessão do navegador).
 mcp = _mcp()
 _vigiar_encerramento()
 if "chat" not in st.session_state:
@@ -142,12 +156,14 @@ if "chat" not in st.session_state:
 with st.sidebar:
     st.header("⚙️ Sessão")
     cliente = st.text_input("Nome do cliente", value="Cliente")
+    # Escolhe um agente para falhar na próxima venda e mostrar a compensação (saga).
     falha = st.radio(
         "Simular falha (demonstra a compensação)",
         ["nenhuma", "logistica", "financeiro"],
         horizontal=True,
         help="O agente escolhido falha ao processar uma venda; o Atendimento desfaz os passos já feitos.",
     )
+    # Nova sessão: banco original e chat limpo.
     if st.button("🔄 Nova sessão (restaurar banco)", width="stretch"):
         repositorio.restaurar()
         st.session_state.chat = []
@@ -161,11 +177,14 @@ st.caption(
     "trocando mensagens num grafo LangGraph e usando tools de um servidor MCP."
 )
 
+# Duas colunas: chat à esquerda, painel com os dados do banco à direita.
 col_chat, col_painel = st.columns([3, 2], gap="large")
 
 with col_chat:
+    # Redesenha o histórico (o Streamlit apaga a tela a cada rerun).
     for item in st.session_state.chat:
         _mostrar(item)
+    # Novo pedido do cliente: roda um turno no grafo e mostra a resposta com o trace.
     if pergunta := st.chat_input("Ex.: Quero 2 Dom Casmurro · Como está o pedido 1? · Cancele o pedido 1"):
         usuario = {"role": "user", "content": pergunta}
         st.session_state.chat.append(usuario)
@@ -187,8 +206,10 @@ with col_chat:
             st.error(f"Erro inesperado: {type(e).__name__}: {e}")
 
 # Desenhado depois do chat para já refletir o que os agentes alteraram.
+# O painel lê os dados pelas tools do servidor MCP (método ler), sem acessar o banco direto.
 with col_painel:
     aba_estoque, aba_pedidos, aba_vendas = st.tabs(["📦 Estoque", "🚚 Pedidos", "💰 Financeiro"])
+    # Aba Estoque: catálogo com preço e quantidade.
     with aba_estoque:
         livros = rodar(mcp.ler("consultar_livros"))
         st.dataframe(
@@ -197,6 +218,7 @@ with col_painel:
             height=420,
             column_config={"Preço (R$)": st.column_config.NumberColumn(format="%.2f")},
         )
+    # Aba Pedidos: número, cliente, situação e valor de cada pedido.
     with aba_pedidos:
         pedidos = rodar(mcp.ler("listar_pedidos"))
         if pedidos:
@@ -207,6 +229,7 @@ with col_painel:
             )
         else:
             st.info("Nenhum pedido ainda.")
+    # Aba Financeiro: totais vendido, estornado e líquido.
     with aba_vendas:
         totais = rodar(mcp.ler("total_vendas"))
         c1, c2, c3 = st.columns(3)

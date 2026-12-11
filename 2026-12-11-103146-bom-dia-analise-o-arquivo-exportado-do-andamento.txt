@@ -1,0 +1,3204 @@
+ ▐▛███▛█   Claude Code v2.1.341
+▝▜██████▀  Opus 5.5 · Claude Team
+ ▝▝   ▝▝   ~\Documents\programacao\multiagente_livraria
+
+
+❯ bom dia, analise o arquivo exportado do andamento e dos ajustes realizados no 
+  dia de ontem do projeto, o arquivo está na raiz:                              
+  "2026-12-10-163017-ol-leia-o-arquivo-exportado-para-darmos-prosse.txt". Vamos 
+  ajustar somente o nosso README.md, sintetizar um pouco as respostas mais      
+  longas e técnicas e também colocar comentários em cada trecho dos códigos do  
+  projeto.                                                                      
+
+  Read 2 files, ran 3 shell commands, recalled 1 memory · 1 failed (ctrl+o to expand)
+
+● Li o arquivo exportado e o README. Agora vou ver o tamanho dos códigos para
+  planejar os comentários.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● A árvore está limpa (só o arquivo exportado antigo aparece como apagado),
+  então posso conferir depois que só entraram comentários. Lendo os códigos:
+
+  Ran 5 shell commands · 1 failed (ctrl+o to expand)
+
+● Já tenho o quadro completo: vou acrescentar comentários em português só nas
+  linhas #, sem tocar no código, e conferir no fim que a lógica continua
+  idêntica e rodar o teste_fluxos. Depois disso, enxugo as respostas longas do
+  README. · summary
+
+● Write(src\config.py)
+  ⎿  Added 3 lines, removed 1 line
+       4 
+       5  from dotenv import load_dotenv
+       6 
+       7 +# Raiz do projeto (src/config.py -> sobe 2 níveis) e leitura do
+         + .env, se existir.                                             
+       8  RAIZ = Path(__file__).resolve().parent.parent
+       9  load_dotenv(RAIZ / ".env")
+      10 
+      11  # LLM local (Ollama, CPU): modelos pequenos, contexto curto e r
+          espostas determinísticas.
+      12 +# Cada valor vem do .env; se não estiver lá, usa o padrão (segu
+         +ndo argumento do getenv).                                      
+      13  MODELO = os.getenv("MODELO", "llama3.2:3b")  # alternativo: qwe
+          n3.5:2b
+      14  OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
+      13 -NUM_CTX = int(os.getenv("NUM_CTX", "2048"))                    
+      15 +NUM_CTX = int(os.getenv("NUM_CTX", "2048"))  # tamanho do conte
+         +xto (tokens) enviado ao modelo                                 
+      16  TIMEOUT_LLM = float(os.getenv("TIMEOUT_LLM", "120"))  # segundo
+          s
+      17 
+      18  # Banco SQLite em arquivo, restaurado aos dados originais a cad
+          a sessão.
+
+● Write(src\grafo.py)
+  ⎿  Added 11 lines
+      21  from src.agentes.logistica import agente_logistica
+      22 
+      23 
+      24 +# Roteador (aresta condicional): lê o destinatário da última me
+         +nsagem.                                                        
+      25 +# Se for o cliente, o turno termina (END); senão, o grafo vai p
+         +ara o nó do agente destinatário.                               
+      26  def _rotear(estado: Estado) -> str:
+      27      destino = estado["mensagens"][-1]["para"]
+      28      return END if destino == "cliente" else destino
+      29 
+      30 
+      31 +# Monta o grafo: cada agente é um nó; a entrada (START) é sempr
+         +e o Atendimento (supervisor).                                  
+      32  def criar_grafo():
+      33      g = StateGraph(Estado)
+      34 +    # Nós: a função de cada agente recebe o estado e devolve as
+         + mensagens novas.                                              
+      35      g.add_node("atendimento", agente_atendimento)
+      36      g.add_node("estoque", agente_estoque)
+      37      g.add_node("logistica", agente_logistica)
+      38      g.add_node("financeiro", agente_financeiro)
+      39      g.add_edge(START, "atendimento")
+      40 +    # Arestas condicionais: de qualquer agente pode-se ir a qua
+         +lquer outro (ou ao fim),                                       
+      41 +    # conforme o destinatário da mensagem que ele acabou de env
+         +iar.                                                           
+      42      rotas = {nome: nome for nome in AGENTES} | {END: END}
+      43      for nome in AGENTES:
+      44          g.add_conditional_edges(nome, _rotear, rotas)
+      45      return g.compile()
+      46 
+      47 
+      48 +# Grafo compilado uma única vez e reaproveitado em todos os tur
+         +nos.                                                           
+      49  GRAFO = criar_grafo()
+      50 
+      51 
+      52  async def atender(texto: str, mcp, cliente: str = "Cliente", fa
+          lhar: set[str] | None = None, interpretar=None) -> Estado:
+      53      """Roda um turno do cliente pelo grafo e devolve o estado f
+          inal (resposta + mensagens)."""
+      54 +    # Estado inicial do turno: só a mensagem do cliente para o 
+         +Atendimento.                                                   
+      55      entrada: Estado = {
+      56          "cliente": cliente,
+      57          "mensagens": [mensagem("cliente", "atendimento", "pedid
+          o", {"texto": texto})],
+      58          "compensacoes": [],
+      59      }
+      60 +    # Dados repassados a todos os agentes (não fazem parte do e
+         +stado):                                                        
+      61 +    # o cliente MCP, os agentes que devem falhar (demonstração 
+         +da saga) e,                                                    
+      62 +    # nos testes, uma função que substitui o LLM.              
+      63      config = {"configurable": {"mcp": mcp, "falhar": falhar or
+          set(), "interpretar": interpretar}}
+      64      return await GRAFO.ainvoke(entrada, config)
+
+● Write(src\cli.py)
+  ⎿  Added 5 lines, removed 1 line
+      10  from src.grafo import atender
+      11 
+      12 
+      13 +# Imprime o caminho das mensagens do turno (de → para, tipo e t
+         +ool usada) e a resposta final.                                 
+      14  def mostrar(estado) -> None:
+      15      for m in estado["mensagens"]:
+      16          tool = f"  [tool: {m['tool']}]" if m.get("tool") else "
+          "
+     ...
+      19 
+      20 
+      21  async def main() -> None:
+      22 +    # Começa com o banco original e uma única conexão com o ser
+         +vidor MCP.                                                     
+      23      repositorio.restaurar()
+      24      mcp = await ClienteMCP().conectar()
+      25      print('Digite seu pedido ("sair" encerra e restaura o banco
+          ).')
+      26      try:
+      27 +        # Laço da conversa: cada linha digitada é um turno no g
+         +rafo; mostra também o tempo gasto.                             
+      28          while (texto := input("\nVocê: ").strip()).lower() not
+          in {"sair", "exit"}:
+      29              if texto:
+      30                  inicio = time.perf_counter()
+      31                  mostrar(await atender(texto, mcp))
+      32                  print(f"({time.perf_counter() - inicio:.1f} s)"
+          )
+      33      except (EOFError, KeyboardInterrupt):
+      31 -        pass                                                   
+      34 +        pass  # Ctrl+C / Ctrl+Z também encerram normalmente    
+      35      finally:
+      36 +        # Sempre fecha a conexão MCP e devolve o banco ao estad
+         +o original.                                                    
+      37          await mcp.fechar()
+      38          repositorio.restaurar()
+      39          print("\nBanco restaurado.")
+
+● Write(src\agentes\estado.py)
+  ⎿  Added 6 lines, removed 1 line
+       2  import operator
+       3  from typing import Annotated, TypedDict
+       4 
+       5 +# Nomes dos agentes: são também os nomes dos nós do grafo e as 
+         +tags das tools no servidor MCP.                                
+       6  AGENTES = ("atendimento", "estoque", "logistica", "financeiro")
+       7 
+       8 
+       9 +# Formato de uma mensagem entre agentes (ou entre o cliente e o
+         + Atendimento).                                                 
+      10  class Mensagem(TypedDict, total=False):
+      11      de: str  # quem envia: cliente ou um dos AGENTES
+      12      para: str  # quem recebe: cliente ou um dos AGENTES (define
+           o próximo nó do grafo)
+      13      tipo: str  # o que se pede ou se informa, ex.: "venda", "re
+          cusado"
+      12 -    conteudo: dict                                             
+      14 +    conteudo: dict  # dados da tarefa ou do resultado (itens, n
+         +º do pedido, motivo da recusa...)                              
+      15      tool: str  # tool MCP usada pelo remetente para produzir es
+          ta mensagem (se houver)
+      16 
+      17 
+      18 +# Estado que circula pelo grafo durante um turno (um pedido do 
+         +cliente).                                                      
+      19  class Estado(TypedDict, total=False):
+      20      cliente: str
+      21      mensagens: Annotated[list[Mensagem], operator.add]  # cada 
+          nó só acrescenta
+     ...
+      24      resposta: str  # texto final ao cliente
+      25 
+      26 
+      27 +# Cria uma mensagem; o campo "tool" só entra quando alguma tool
+         + foi usada.                                                    
+      28  def mensagem(de: str, para: str, tipo: str, conteudo: dict | No
+          ne = None, tool: str | None = None) -> Mensagem:
+      29      m: Mensagem = {"de": de, "para": para, "tipo": tipo, "conte
+          udo": conteudo or {}}
+      30      if tool:
+     ...
+      32      return m
+      33 
+      34 
+      35 +# Última mensagem do turno: é a que o agente atual deve process
+         +ar.                                                            
+      36  def ultima(estado: Estado) -> Mensagem:
+      37      return estado["mensagens"][-1]
+
+● Write(src\agentes\base.py)
+  ⎿  Added 3 lines
+       9      """Falha provocada pela interface para demonstrar a compens
+          ação (saga)."""
+      10 
+      11 
+      12 +# Lê os dados extras do turno (cliente MCP, falhas simuladas, L
+         +LM de teste) passados pelo grafo.                              
+      13  def opcoes(config: RunnableConfig) -> dict:
+      14      return config.get("configurable", {})
+      15 
+     ...
+      21      ou algo falha (servidor fora do ar, falha simulada). Assim
+          o agente nunca trava o grafo.
+      22      """
+      23      try:
+      24 +        # Se a interface pediu para este agente falhar, simula 
+         +o erro antes de chamar a tool.                                 
+      25          if agente in opcoes(config).get("falhar", set()):
+      26              raise FalhaSimulada(f"falha simulada no agente {age
+          nte}")
+      27          return True, await opcoes(config)["mcp"].chamar(agente,
+           tool, args)
+      28      except ToolError as e:
+      29 +        # Recusa de regra de negócio: tira o prefixo técnico e 
+         +fica só o motivo legível.                                      
+      30          return False, re.sub(r"^Error calling tool '\w+': ", ""
+          , str(e))
+      31      except Exception as e:  # falha técnica: isolada no agente 
+          e reportada ao Atendimento
+      32          return False, f"{type(e).__name__}: {e}"
+
+● Write(src\agentes\mcp_cliente.py)
+  ⎿  Added 5 lines
+      14 
+      15 
+      16  class ClienteMCP:
+      17 +    # Prepara o transporte: o servidor MCP roda como um process
+         +o filho, com o mesmo Python do venv.                           
+      18      def __init__(self):
+      19          ARQUIVO_LOG.parent.mkdir(parents=True, exist_ok=True)
+      20          transporte = StdioTransport(
+     ...
+      26          self._client = Client(transporte)
+      27          self.permissoes: dict[str, set[str]] = {}  # agente -> 
+          tools permitidas
+      28 
+      29 +    # Abre a conexão e monta as permissões a partir das tags de
+         + cada tool                                                     
+      30 +    # (ex.: a tool baixar_estoque tem a tag "estoque", então só
+         + o agente Estoque pode usá-la).                                
+      31      async def conectar(self) -> "ClienteMCP":
+      32          await self._client.__aenter__()
+      33          for tool in await self._client.list_tools():
+     ...
+      35                  self.permissoes.setdefault(tag, set()).add(tool
+          .name)
+      36          return self
+      37 
+      38 +    # Encerra a conexão (e com ela o processo do servidor MCP).
+      39      async def fechar(self) -> None:
+      40          await self._client.__aexit__(None, None, None)
+      41 
+      42      async def chamar(self, agente: str, tool: str, args: dict |
+           None = None):
+      43          """Chama uma tool em nome de um agente. Erros de regra 
+          chegam como ToolError."""
+      44 +        # Controle de acesso: um agente não pode usar a tool de
+         + outro domínio.                                                
+      45          if tool not in self.permissoes.get(agente, set()):
+      46              raise PermissionError(f"O agente {agente} não tem a
+          cesso à tool {tool}.")
+      47          resultado = await self._client.call_tool(tool, args or
+          {})
+
+● Agora os três agentes de regras e o llm.py:
+
+● Write(src\agentes\estoque.py)
+  ⎿  Added 9 lines
+      10  EU = "estoque"
+      11 
+      12 
+      13 +# Nó do grafo: lê a última mensagem recebida e decide o que faz
+         +er pelo "tipo" da tarefa.                                      
+      14  async def agente_estoque(estado: Estado, config: RunnableConfig
+          ) -> dict:
+      15      msg = ultima(estado)
+      16      tipo, dados = msg["tipo"], msg["conteudo"]
+      17 
+      18 +    # 1º passo da venda: dá baixa nos livros. Se faltar estoque
+         +, veta e devolve ao Atendimento.                               
+      19      if tipo == "venda":
+      20          ok, r = await usar_tool(config, EU, "baixar_estoque", {
+          "itens": dados["itens"]})
+      21          if not ok:
+      22              return {"mensagens": [mensagem(EU, "atendimento", "
+          recusado", {"motivo": r}, "baixar_estoque")]}
+      23          # Baixa feita: se algo falhar adiante, estes livros pre
+          cisam voltar (compensação).
+      24          desfazer = mensagem("atendimento", EU, "compensar_estoq
+          ue", {"itens": r})
+      25 +        # Passa a venda adiante para a Logística criar o pedido
+         +.                                                              
+      26          return {
+      27              "mensagens": [mensagem(EU, "logistica", "criar_pedi
+          do", {"itens": r}, "baixar_estoque")],
+      28              "compensacoes": [*estado.get("compensacoes", []), d
+          esfazer],
+      29          }
+      30 
+      31 +    # Consulta de preço/estoque de um livro ou do catálogo inte
+         +iro.                                                           
+      32      if tipo == "consultar_livros":
+      33          ok, r = await usar_tool(config, EU, "consultar_livros",
+           {"titulo": dados.get("titulo")})
+      34          resposta = ("livros", {"livros": r}) if ok else ("recus
+          ado", {"motivo": r})
+      35          return {"mensagens": [mensagem(EU, "atendimento", *resp
+          osta, "consultar_livros")]}
+      36 
+      37 +    # Entrada de livros já cadastrados: SOMA unidades ao estoqu
+         +e.                                                             
+      38      if tipo == "repor":
+      39          ok, r = await usar_tool(config, EU, "repor_estoque", da
+          dos)
+      40          resposta = ("reposto", {"livros": r}) if ok else ("recu
+          sado", {"motivo": r})
+      41          return {"mensagens": [mensagem(EU, "atendimento", *resp
+          osta, "repor_estoque")]}
+      42 
+      43 +    # Cadastro de livro novo no catálogo (o servidor recusa liv
+         +ro repetido ou preço inválido).                                
+      44      if tipo == "cadastrar":
+      45          ok, r = await usar_tool(config, EU, "cadastrar_livro",
+          dados)
+      46          resposta = ("cadastrado", {"livros": r}) if ok else ("r
+          ecusado", {"motivo": r})
+      47          return {"mensagens": [mensagem(EU, "atendimento", *resp
+          osta, "cadastrar_livro")]}
+      48 
+      49 +    # Atualização de livro já cadastrado: novo preço e/ou estoq
+         +ue com valor EXATO (não soma).                                 
+      50      if tipo == "atualizar_livro":
+      51          ok, r = await usar_tool(config, EU, "atualizar_livro",
+          dados)
+      52          resposta = ("livro_atualizado", r) if ok else ("recusad
+          o", {"motivo": r})
+     ...
+      56          ok, r = await usar_tool(config, EU, "devolver_estoque",
+           {"itens": dados["itens"]})
+      57          if not ok:
+      58              return {"mensagens": [mensagem(EU, "atendimento", "
+          falha", {"motivo": r}, "devolver_estoque")]}
+      59 +        # Livros devolvidos: o Financeiro faz o estorno.       
+      60          return {"mensagens": [mensagem(EU, "financeiro", "estor
+          nar", dados, "devolver_estoque")]}
+      61 
+      62      if tipo == "compensar_estoque":  # saga: desfaz a baixa de 
+          uma venda que falhou
+     ...
+      64          conteudo = {"acao": "livros devolvidos ao estoque", "ok
+          ": ok, "detalhe": r}
+      65          return {"mensagens": [mensagem(EU, "atendimento", "comp
+          ensado", conteudo, "devolver_estoque")]}
+      66 
+      67 +    # Tarefa que não é deste agente: recusa em vez de travar o 
+         +grafo.                                                         
+      68      return {"mensagens": [mensagem(EU, "atendimento", "recusado
+          ", {"motivo": f"tipo '{tipo}' desconhecido"})]}
+
+● Write(src\agentes\financeiro.py)
+  ⎿  Added 4 lines
+       7  EU = "financeiro"
+       8 
+       9 
+      10 +# Nó do grafo: lê a última mensagem recebida e decide o que faz
+         +er pelo "tipo" da tarefa.                                      
+      11  async def agente_financeiro(estado: Estado, config: RunnableCon
+          fig) -> dict:
+      12      msg = ultima(estado)
+      13      tipo, dados = msg["tipo"], msg["conteudo"]
+     ...
+      26          ok, r = await usar_tool(config, EU, "estornar_venda", {
+          "pedido_id": dados["pedido_id"]})
+      27          if not ok:
+      28              return {"mensagens": [mensagem(EU, "atendimento", "
+          falha", {"motivo": r}, "estornar_venda")]}
+      29 +        # Junta o valor estornado com os itens devolvidos para 
+         +o Atendimento montar a resposta.                               
+      30          conteudo = {**r, "itens": dados["itens"]}
+      31          return {"mensagens": [mensagem(EU, "atendimento", "canc
+          elamento_concluido", conteudo, "estornar_venda")]}
+      32 
+      33 +    # Total vendido, estornado e líquido da livraria.          
+      34      if tipo == "total_vendas":
+      35          ok, r = await usar_tool(config, EU, "total_vendas")
+      36          resposta = ("totais", r) if ok else ("recusado", {"moti
+          vo": r})
+      37          return {"mensagens": [mensagem(EU, "atendimento", *resp
+          osta, "total_vendas")]}
+      38 
+      39 +    # Tarefa que não é deste agente: recusa em vez de travar o 
+         +grafo.                                                         
+      40      return {"mensagens": [mensagem(EU, "atendimento", "recusado
+          ", {"motivo": f"tipo '{tipo}' desconhecido"})]}
+
+● Write(src\agentes\logistica.py)
+  ⎿  Added 8 lines, removed 1 line
+      11  EU = "logistica"
+      12 
+      13 
+      14 +# Nó do grafo: lê a última mensagem recebida e decide o que faz
+         +er pelo "tipo" da tarefa.                                      
+      15  async def agente_logistica(estado: Estado, config: RunnableConf
+          ig) -> dict:
+      16      msg = ultima(estado)
+      17      tipo, dados = msg["tipo"], msg["conteudo"]
+     ...
+      20          ok, r = await usar_tool(config, EU, "criar_pedido", {"c
+          liente": estado.get("cliente", "Cliente")})
+      21          if not ok:
+      22              return {"mensagens": [mensagem(EU, "atendimento", "
+          falha", {"motivo": r}, "criar_pedido")]}
+      23 +        # Pedido criado: se o Financeiro falhar, este pedido pr
+         +ecisa ser cancelado (compensação).                             
+      24          desfazer = mensagem("atendimento", EU, "compensar_pedid
+          o", {"pedido_id": r["id"]})
+      25 +        # Passa ao Financeiro o nº do pedido e os itens para re
+         +gistrar a venda.                                               
+      26          conteudo = {"pedido_id": r["id"], "itens": dados["itens
+          "]}
+      27          return {
+      28              "mensagens": [mensagem(EU, "financeiro", "registrar
+          _venda", conteudo, "criar_pedido")],
+      29              "compensacoes": [*estado.get("compensacoes", []), d
+          esfazer],
+      30          }
+      31 
+      32 +    # Consulta da situação de um pedido (não altera nada).     
+      33      if tipo == "consultar_pedido":
+      34          ok, r = await usar_tool(config, EU, "consultar_pedido",
+           {"pedido_id": dados["pedido_id"]})
+      35          resposta = ("pedido", {"pedido": r}) if ok else ("recus
+          ado", {"motivo": r})
+      36          return {"mensagens": [mensagem(EU, "atendimento", *resp
+          osta, "consultar_pedido")]}
+      37 
+      38 +    # Mudança de situação (em trânsito / entregue); o servidor 
+         +veta transições inválidas.                                     
+      39      if tipo == "atualizar_situacao":
+      40          ok, r = await usar_tool(config, EU, "atualizar_situacao
+          ", dados)
+      41          resposta = ("situacao_atualizada", {"pedido": r}) if ok
+           else ("recusado", {"motivo": r})
+     ...
+      44      if tipo == "cancelar_pedido":  # Logística -> Estoque (devo
+          lve) -> Financeiro (estorna)
+      45          args = {"pedido_id": dados["pedido_id"], "situacao": "c
+          ancelado"}
+      46          ok, r = await usar_tool(config, EU, "atualizar_situacao
+          ", args)
+      42 -        if not ok:                                             
+      47 +        if not ok:  # ex.: pedido já entregue ou já cancelado  
+      48              return {"mensagens": [mensagem(EU, "atendimento", "
+          recusado", {"motivo": r}, "atualizar_situacao")]}
+      49          conteudo = {"pedido_id": r["id"], "itens": r["itens"]}
+      50          if not r["itens"]:  # pedido sem venda registrada: nada
+           a devolver nem estornar
+      51              return {"mensagens": [mensagem(EU, "atendimento", "
+          cancelamento_concluido", conteudo, "atualizar_situacao")]}
+      52 +        # Pedido cancelado: o Estoque devolve os livros (e depo
+         +is passa ao Financeiro).                                       
+      53          return {"mensagens": [mensagem(EU, "estoque", "devolver
+          _livros", conteudo, "atualizar_situacao")]}
+      54 
+      55      if tipo == "compensar_pedido":  # saga: cancela o pedido de
+           uma venda que falhou
+     ...
+      58          conteudo = {"acao": f"pedido nº {dados['pedido_id']} ca
+          ncelado", "ok": ok, "detalhe": r}
+      59          return {"mensagens": [mensagem(EU, "atendimento", "comp
+          ensado", conteudo, "atualizar_situacao")]}
+      60 
+      61 +    # Tarefa que não é deste agente: recusa em vez de travar o 
+         +grafo.                                                         
+      62      return {"mensagens": [mensagem(EU, "atendimento", "recusado
+          ", {"motivo": f"tipo '{tipo}' desconhecido"})]}
+
+● Write(src\agentes\llm.py)
+  ⎿  Added 9 lines, removed 1 line
+       8  from src.config import MODELO, NUM_CTX, OLLAMA_URL, TIMEOUT_LLM
+       9 
+      10 
+      11 +# Um livro citado pelo cliente (título como foi escrito + quant
+         +idade, mínimo 1).                                              
+      12  class Item(BaseModel):
+      13      titulo: str = Field(description="título do livro, como o cl
+          iente escreveu")
+      14      quantidade: int = Field(default=1, ge=1)
+      15 
+      16 
+      17 +# Formato que o LLM deve devolver: a ação desejada e os dados e
+         +xtraídos do texto.                                             
+      18 +# O Pydantic valida a resposta; se o modelo inventar uma ação o
+         +u um campo inválido, dá erro.                                  
+      19  class Intencao(BaseModel):
+      20      acao: Literal[
+      21          "comprar",
+     ...
+      36      situacao: Literal["em trânsito", "entregue"] | None = None
+      37 
+      38 
+      39 +# Prompt do sistema: descreve cada ação e dá exemplos (few-shot
+         +) para o modelo pequeno acertar.                               
+      40 +# Atenção: mudar os exemplos altera o comportamento do modelo; 
+         +rode o tests.teste_llm depois.                                 
+      41  INSTRUCOES = """Você classifica o pedido de um cliente de uma l
+          ivraria. Responda só com o JSON.
+      42  Ações:
+      43  - comprar: o cliente quer comprar livros (itens com título e qu
+          antidade; quantidade padrão 1).
+     ...
+      69  "quanto já vendemos?" -> {"acao":"total_vendas"}"""
+      70 
+      71 
+      72 +# Cria o modelo uma única vez (lru_cache) e o configura para de
+         +volver um objeto Intencao.                                     
+      73  @lru_cache(maxsize=1)
+      74  def _modelo():
+      75      llm = ChatOllama(
+      76          model=MODELO,
+      77          base_url=OLLAMA_URL,
+      72 -        temperature=0,                                         
+      78 +        temperature=0,  # sempre a mesma resposta para o mesmo 
+         +texto                                                          
+      79          num_ctx=NUM_CTX,
+      80          num_predict=200,  # o JSON é curto; limita o tempo de g
+          eração em CPU
+      81          reasoning=False,  # qwen: sem "pensar" antes de respond
+          er
+      82          keep_alive="30m",  # mantém o modelo carregado entre os
+           pedidos
+      83          client_kwargs={"timeout": TIMEOUT_LLM},
+      84      )
+      85 +    # Saída estruturada: o Ollama é obrigado a seguir o JSON Sc
+         +hema da classe Intencao.                                       
+      86      return llm.with_structured_output(Intencao, method="json_sc
+          hema")
+      87 
+      88 
+      89 +# Única chamada ao LLM por pedido: instruções do sistema + text
+         +o do cliente -> Intencao.                                      
+      90  async def interpretar(texto: str) -> Intencao:
+      91      return await _modelo().ainvoke([("system", INSTRUCOES), ("h
+          uman", texto)])
+
+● Agora o Atendimento (o arquivo maior):
+
+● Write(src\agentes\atendimento.py)
+  ⎿  Added 37 lines, removed 4 lines
+      16  from src.agentes.llm import Intencao, interpretar
+      17 
+      18  EU = "atendimento"
+      19 -TENTATIVAS_LLM = 2                                             
+      19 +TENTATIVAS_LLM = 2  # se o LLM devolver um JSON inválido, tenta
+         + mais uma vez                                                  
+      20 
+      21 +# Texto de ajuda, usado quando o pedido não é entendido ou não 
+         +é da livraria.                                                 
+      22  AJUDA = (
+      23      "Posso ajudar com: compras de livros, preço e estoque, situ
+          ação de pedidos, "
+      24      "cancelamentos, cadastro de livro novo, atualização de preç
+          o/estoque, entrada de livros no estoque e o total de vendas. "
+     ...
+      26  )
+      27 
+      28 
+      29 +# Formata um valor em reais no padrão brasileiro: 1234.5 -> "R$
+         + 1.234,50".                                                    
+      30  def _reais(valor: float) -> str:
+      31      return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",
+          ").replace("X", ".")
+      32 
+      33 
+      34 +# Primeira letra maiúscula, para exibir os títulos ("dom casmur
+         +ro" -> "Dom casmurro").                                        
+      35  def _titulo(t: str) -> str:
+      36      return t[:1].upper() + t[1:]
+      37 
+     ...
+      46          except (ValidationError, ValueError):
+      47              continue  # resposta inválida do LLM: tenta mais um
+          a vez
+      48          except (httpx.HTTPError, ConnectionError, TimeoutError)
+           as e:
+      49 +            # Ollama fora do ar ou lento: responde com erro ami
+         +gável, sem alterar nada.                                       
+      50              return None, f"O atendimento automático está indisp
+          onível (Ollama fora do ar ou lento: {type(e).__name__}). Nenhum
+           dado foi alterado; tente novamente."
+      51          except Exception as e:  # ex.: modelo não instalado no 
+          Ollama
+      52              return None, f"Erro ao consultar o modelo de lingua
+          gem: {e}. Nenhum dado foi alterado."
+      53 +    # As tentativas acabaram e o LLM não deu uma resposta válid
+         +a.                                                             
+      54      return None, "Não entendi seu pedido. Pode reformular? " +
+          AJUDA
+      55 
+      56 
+      57 +# ---------- regras que conferem o LLM (o modelo pequeno às vez
+         +es erra) ----------                                            
+      58 +                                                               
+      59 +# Palavras (ou começos de palavras) que indicam cada situação d
+         +e entrega.                                                     
+      60  PALAVRAS_SITUACAO = {
+      61      "entregue": ("entreg", "receb", "chegou", "chegaram"),
+      62      "em trânsito": ("caminho", "despach", "envi", "saiu", "trân
+          sito", "transito", "transportadora"),
+      63  }
+      64 
+      65 
+      66 +# Ações que a regra pode trocar por "atualizar_pedido" quando o
+         + texto fala de um pedido.                                      
+      67  ACOES_CORRIGIVEIS = {"comprar", "consultar_livro", "repor_estoq
+          ue", "cadastrar_livro", "atualizar_livro", "consultar_pedido"}
+      68 +# "pedido 1", "pedido nº 1", "pedido n. 1" -> captura o número.
+      69  NUMERO_PEDIDO = re.compile(r"\bpedido\s*(?:n[º°o.]?\s*)?(\d+)")
+      70 +# Sinais de pergunta: "?" ou palavras interrogativas (perguntas
+         + só consultam, não alteram).                                   
+      71  PERGUNTA = re.compile(r"\?|\b(como|onde|qual|quando|já|ja|será|
+          sera|foi mesmo)\b")
+      72 
+      73 
+     ...
+       81         Perguntas ("?", "como", "onde", "já"...) não mudam nada
+            e ficam como estão.
+       82      """
+       83      texto = texto.lower()
+       84 +    # Situações cujas palavras aparecem no texto (só conta se 
+          +for exatamente uma).                                          
+       85      achadas = [s for s, palavras in PALAVRAS_SITUACAO.items()
+           if any(p in texto for p in palavras)]
+       86      numero = NUMERO_PEDIDO.search(texto)
+       87      afirmacao = not PERGUNTA.search(texto)
+       88 +    # Regra 2: afirmação sobre "pedido N" + uma situação -> at
+          +ualização do pedido.                                          
+       89      if intencao.acao in ACOES_CORRIGIVEIS and numero and len(a
+           chadas) == 1 and afirmacao:
+       90          return Intencao(acao="atualizar_pedido", pedido_id=int
+           (numero.group(1)), situacao=achadas[0])
+       91 +    # Regra 1: o LLM acertou a ação, mas a situação escrita no
+          + texto é que vale.                                            
+       92      if intencao.acao == "atualizar_pedido" and len(achadas) ==
+            1:
+       93          intencao.situacao = achadas[0]
+       94      return intencao
+       95 
+       96 
+       97 +# Preço no texto: "R$ 45,90", "R$45", "59.90" ou "52,00" (com 
+          +duas casas decimais).                                         
+       98  PRECO = re.compile(r"r\$\s*(\d+(?:[.,]\d{1,2})?)|(\d+[.,]\d{2}
+           )\b", re.IGNORECASE)
+       99 
+      100 
+     ...
+      104          return intencao
+      105      achado = PRECO.search(texto)
+      106      if achado:
+      107 +        # Troca a vírgula decimal brasileira por ponto antes d
+          +e converter para número.                                      
+      108          intencao.preco = float((achado.group(1) or achado.grou
+           p(2)).replace(",", "."))
+      109      return intencao
+      110 
+     ...
+      123      achado = ESTOQUE_EXATO.search(texto)
+      124      if not achado or not intencao.itens:
+      125          return intencao
+      126 +    # Regra 2: afirmação sobre o estoque vira atualização.    
+      127      if intencao.acao == "consultar_livro" and not PERGUNTA.sea
+           rch(texto.lower()):
+      128          intencao.acao = "atualizar_livro"
+      129 +    # Regra 1: preenche o estoque exato se o LLM não preencheu
+          +.                                                             
+      130      if intencao.acao == "atualizar_livro" and intencao.estoque
+            is None:
+      131          intencao.estoque = int(achado.group(1))
+      132      return intencao
+     ...
+      134 
+      135  def _conferir(texto: str, intencao: Intencao) -> Intencao:
+      136      """Todas as regras que conferem a interpretação do LLM."""
+      137 +    # Ordem: situação do pedido -> preço -> estoque exato.    
+      138      return _conferir_estoque(texto, _conferir_preco(texto, _co
+           nferir_situacao(texto, intencao)))
+      139 
+      140 
+     ...
+      142      """Escolhe o agente e a tarefa. Devolve (destino, tipo, co
+           nteudo) ou um texto ao cliente."""
+      143      itens = {i.titulo: i.quantidade for i in intencao.itens}
+      144      acao = intencao.acao
+      145 +    # Dados obrigatórios faltando: pergunta ao cliente antes d
+          +e acionar qualquer agente.                                    
+      146      precisa_pedido = acao in {"consultar_pedido", "atualizar_p
+           edido", "cancelar_pedido"}
+      147      if precisa_pedido and intencao.pedido_id is None:
+      148          return "Qual é o número do pedido?"
+     ...
+      151      if acao == "cadastrar_livro" and (not itens or intencao.pr
+           eco is None):
+      152          return "Para cadastrar um livro novo, informe título, 
+           preço e quantidade. Ex.: \"Cadastre o livro O Primo Basílio, p
+           reço R$ 45,90, 6 unidades\""
+      153 
+      154 +    # Tarefas do Estoque: venda (1º passo), consulta, cadastro
+          +, atualização e entrada de livros.                            
+      155      if acao == "comprar":
+      156          return "estoque", "venda", {"itens": itens}
+      157      if acao == "consultar_livro":
+     ...
+      168      if acao == "repor_estoque":
+      169          item = intencao.itens[0]
+      170          return "estoque", "repor", {"titulo": item.titulo, "qu
+           antidade": item.quantidade}
+      171 +    # Tarefas da Logística: consulta, mudança de situação e ca
+          +ncelamento de pedidos.                                        
+      172      if acao == "consultar_pedido":
+      173          return "logistica", "consultar_pedido", {"pedido_id":
+           intencao.pedido_id}
+      174      if acao == "atualizar_pedido":
+     ...
+      177          return "logistica", "atualizar_situacao", {"pedido_id"
+           : intencao.pedido_id, "situacao": intencao.situacao}
+      178      if acao == "cancelar_pedido":
+      179          return "logistica", "cancelar_pedido", {"pedido_id": i
+           ntencao.pedido_id}
+      180 +    # Tarefa do Financeiro.                                   
+      181      if acao == "total_vendas":
+      182          return "financeiro", "total_vendas", {}
+      183 +    # "outro": não é um pedido da livraria; mostra o que o sis
+          +tema sabe fazer.                                              
+      184      return AJUDA
+      185 
+      186 
+      187  # ---------- 2. resultado de um agente -> resposta ao cliente 
+           ----------
+      188 +# Lista de itens em texto: {"dom casmurro": 2} -> "2x Dom casm
+          +urro".                                                        
+      189  def _itens_texto(itens: dict[str, int]) -> str:
+      190      return ", ".join(f"{q}x {_titulo(t)}" for t, q in itens.it
+           ems())
+      191 
+      192 
+      193 +# Monta o texto da resposta conforme o tipo de resultado que o
+          + agente devolveu                                              
+      194 +# (respostas com texto fixo: o LLM só é usado para entender o 
+          +pedido).                                                      
+      195  def _redigir(tipo: str, d: dict) -> str:
+      196      if tipo == "venda_concluida":
+      197          linhas = [f"- {i['quantidade']}x {_titulo(i['titulo'])
+           }: {_reais(i['valor'])}" for i in d["itens"]]
+     ...
+      206          cabecalho = "Nosso catálogo:\n\n" if len(livros) > 1 e
+           lse ""
+      207          return cabecalho + "\n".join(linhas)
+      208      if tipo == "cadastrado":
+      182 -        (titulo, livro), = d["livros"].items()                
+      209 +        (titulo, livro), = d["livros"].items()  # o resultado 
+          +tem exatamente um livro                                       
+      210          return (
+      211              f"Livro cadastrado: {_titulo(titulo)} — {_reais(li
+           vro['preco_unitario'])}, "
+      212              f"{livro['estoque']} em estoque."
+      213          )
+      214      if tipo == "livro_atualizado":
+      215 +        # Mostra só o que mudou, no formato "antes → depois". 
+      216          antes, depois = d["antes"], d["depois"]
+      217          mudancas = []
+      218          if antes["preco_unitario"] != depois["preco_unitario"]
+           :
+     ...
+      242              f"Vendido: {_reais(d['vendido'])} · Estornado: {_r
+           eais(d['estornado'])} · "
+      243              f"**Líquido: {_reais(d['liquido'])}**"
+      244          )
+      245 +    # Veto de um agente (regra de negócio) ou falha técnica.  
+      246      if tipo == "recusado":
+      247          return f"Não foi possível: {d['motivo']}"
+      248      return f"Ocorreu um problema: {d.get('motivo', tipo)}"
+      249 
+      250 
+      251 +# Encerra o turno: mensagem para o cliente (o roteador do graf
+          +o vai para o END).                                            
+      252  def _responder(texto: str) -> dict:
+      253      return {"mensagens": [mensagem(EU, "cliente", "resposta",
+           {"texto": texto})], "resposta": texto}
+      254 
+     ...
+      258      msg = ultima(estado)
+      259      pendentes = estado.get("compensacoes", [])
+      260 
+      261 +    # Mensagem nova do cliente: LLM -> regras de conferência -
+          +> envia a tarefa ao agente certo.                             
+      262      if msg["de"] == "cliente":
+      263          intencao, erro = await _entender(msg["conteudo"]["text
+           o"], config)
+      264          if erro:
+      265              return _responder(erro)
+      266          texto = msg["conteudo"]["texto"]
+      267          destino = _despachar(_conferir(texto, intencao))
+      237 -        if isinstance(destino, str):                          
+      268 +        if isinstance(destino, str):  # faltou dado ou não é p
+          +edido da livraria: responde direto                            
+      269              return _responder(destino)
+      270          para, tipo, conteudo = destino
+      271          return {"mensagens": [mensagem(EU, para, tipo, conteud
+           o)]}
+     ...
+      273      # Saga: um passo falhou depois de outros já feitos -> desf
+           az do último para o primeiro.
+      274      if msg["tipo"] in {"falha", "recusado", "compensado"} and
+           pendentes:
+      275          erro = estado.get("erro") or msg["conteudo"].get("moti
+           vo", "")
+      245 -        proxima = pendentes[-1]                               
+      276 +        proxima = pendentes[-1]  # a compensação mais recente 
+          +é a primeira a ser executada                                  
+      277          return {"mensagens": [proxima], "compensacoes": penden
+           tes[:-1], "erro": erro}
+      278      if msg["tipo"] == "compensado":  # última compensação feit
+           a
+      279 +        # Lista tudo o que foi desfeito para explicar ao clien
+          +te.                                                           
+      280          desfeito = [m["conteudo"]["acao"] for m in estado["men
+           sagens"] if m["tipo"] == "compensado"]
+      281          return _responder(
+      282              f"Não foi possível concluir a venda ({estado.get('
+           erro')}). "
+      283              f"Nenhuma cobrança foi feita e as etapas anteriore
+           s foram desfeitas: {'; '.join(desfeito)}."
+      284          )
+      285 
+      286 +    # Resultado normal de um agente: transforma em texto para 
+          +o cliente.                                                    
+      287      return _responder(_redigir(msg["tipo"], msg["conteudo"]))
+
+● Agora o banco e o servidor MCP:
+
+● Write(src\banco\repositorio.py)
+  ⎿  Added 16 lines, removed 1 line
+      12 
+      13  from src.config import ARQUIVO_BANCO
+      14 
+      15 +# Catálogo original: título -> (preço unitário, estoque). É par
+         +a cá que o banco volta ao restaurar.                           
+      16  LIVROS_INICIAIS = {
+      17      "dom casmurro": (39.90, 10),
+      18      "o alienista": (24.50, 8),
+     ...
+      36      "sagarana": (46.00, 4),
+      37  }
+      38 
+      39 +# Criação das tabelas. Os CHECK são a última barreira: o banco 
+         +recusa preço <= 0 e estoque negativo.                          
+      40  ESQUEMA = """
+      41  CREATE TABLE IF NOT EXISTS livros (
+      42      titulo         TEXT PRIMARY KEY,
+     ...
+      60  """
+      61 
+      62 
+      63 +# Data e hora atuais, no formato gravado nas tabelas.          
+      64  def _agora() -> str:
+      65      return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+      66 
+     ...
+      68  @contextmanager
+      69  def _conexao():
+      70      """Abre o banco numa transação: commit se tudo deu certo, r
+          ollback se houve erro."""
+      71 +    # Cria a pasta e, se o arquivo ainda não existir, as tabela
+         +s e o catálogo inicial.                                        
+      72      ARQUIVO_BANCO.parent.mkdir(parents=True, exist_ok=True)
+      73      novo = not ARQUIVO_BANCO.exists()
+      74      conn = sqlite3.connect(ARQUIVO_BANCO)
+      75      try:
+      72 -        with conn:                                             
+      76 +        with conn:  # o "with" da conexão faz o commit/rollback
+         + automático                                                    
+      77              conn.executescript(ESQUEMA)
+      78              if novo:
+      79                  _carga_inicial(conn)
+     ...
+      82          conn.close()
+      83 
+      84 
+      85 +# Apaga tudo e grava o catálogo original.                      
+      86  def _carga_inicial(conn: sqlite3.Connection) -> None:
+      87      conn.execute("DELETE FROM vendas")
+      88      conn.execute("DELETE FROM pedidos")
+     ...
+      101 
+      102 
+      103  # ---------- livros (Estoque) ----------
+      104 +# Catálogo completo, na ordem de cadastro: {titulo: {preco_uni
+          +tario, estoque}}.                                             
+      105  def listar_livros() -> dict[str, dict]:
+      106      with _conexao() as conn:
+      107          linhas = conn.execute("SELECT titulo, preco_unitario, 
+           estoque FROM livros ORDER BY rowid")
+      108          return {t: {"preco_unitario": p, "estoque": e} for t,
+           p, e in linhas}
+      109 
+      110 
+      111 +# Preço e estoque de um livro (título exato), ou None se não e
+          +xistir.                                                       
+      112  def obter_livro(titulo: str) -> dict | None:
+      113      with _conexao() as conn:
+      114          linha = conn.execute(
+     ...
+      128 
+      129  def atualizar_livro(titulo: str, preco_unitario: float | None 
+           = None, estoque: int | None = None) -> None:
+      130      """Altera o preço e/ou o estoque (valor exato) de um livro
+            já cadastrado."""
+      131 +    # Só altera o campo que foi informado (None = manter como 
+          +está).                                                        
+      132      with _conexao() as conn:
+      133          if preco_unitario is not None:
+      134              conn.execute("UPDATE livros SET preco_unitario = ?
+            WHERE titulo = ?", (preco_unitario, titulo))
+     ...
+      145          )
+      146 
+      147 
+      148 +# Soma as quantidades ao estoque (cancelamento, compensação ou
+          + entrada de livros).                                          
+      149  def devolver_estoque(itens: dict[str, int]) -> None:
+      150      with _conexao() as conn:
+      151          conn.executemany(
+     ...
+      155 
+      156 
+      157  # ---------- pedidos (Logística) ----------
+      158 +# Cria um pedido e devolve o número gerado pelo banco (AUTOINC
+          +REMENT).                                                      
+      159  def criar_pedido(cliente: str, situacao: str) -> int:
+      160      with _conexao() as conn:
+      161          cursor = conn.execute(
+     ...
+      165          return cursor.lastrowid
+      166 
+      167 
+      168 +# Dados de um pedido com os livros vendidos nele, ou None se n
+          +ão existir.                                                   
+      169  def obter_pedido(pedido_id: int) -> dict | None:
+      170      with _conexao() as conn:
+      171          linha = conn.execute(
+     ...
+      188      }
+      189 
+      190 
+      191 +# Todos os pedidos com o valor líquido (vendas - estornos), pa
+          +ra o painel da interface.                                     
+      192  def listar_pedidos() -> list[dict]:
+      193      with _conexao() as conn:
+      194          linhas = conn.execute(
+     ...
+      202      ]
+      203 
+      204 
+      205 +# Grava a nova situação (a validação da transição é feita ante
+          +s, no servidor MCP).                                          
+      206  def mudar_situacao(pedido_id: int, situacao: str) -> None:
+      207      with _conexao() as conn:
+      208          conn.execute("UPDATE pedidos SET situacao = ? WHERE id
+            = ?", (situacao, pedido_id))
+     ...
+      219          )
+      220 
+      221 
+      222 +# Todas as linhas de venda (e estorno) de um pedido, usadas pa
+          +ra calcular o estorno.                                        
+      223  def vendas_do_pedido(pedido_id: int) -> list[tuple[str, int, f
+           loat]]:
+      224      with _conexao() as conn:
+      225          return conn.execute(
+     ...
+      228          ).fetchall()
+      229 
+      230 
+      231 +# Totais da livraria: valores positivos = vendido, negativos =
+          + estornado.                                                   
+      232  def total_vendas() -> dict:
+      233      with _conexao() as conn:
+      234          bruto, estornos = conn.execute(
+
+● Write(src\servidor_mcp\servidor.py)
+  ⎿  Added 25 lines, removed 2 lines
+      30  }
+      31 
+      32 
+      33 +# ---------- funções auxiliares (não são tools) ----------     
+      34 +# Minúsculas e sem acentos: "Macunaíma" -> "macunaima".        
+      35  def _sem_acento(texto: str) -> str:
+      36      texto = unicodedata.normalize("NFD", texto.lower().strip())
+      37      return "".join(c for c in texto if unicodedata.category(c)
+          != "Mn")
+      38 
+      39 
+      40 +# Remove o artigo inicial: "o alienista" -> "alienista".       
+      41  def _sem_artigo(texto: str) -> str:
+      42      return re.sub(r"^(o|a|os|as)\s+", "", texto)
+      43 
+     ...
+      46      """Acha o título no catálogo, ignorando maiúsculas, acentos
+           e artigo inicial
+      47      ("alienista" = "O Alienista"). Erro com sugestões se não ac
+          har."""
+      48      catalogo = list(repo.listar_livros())
+      49 +    # 1ª tentativa: comparação exata depois de normalizar os do
+         +is lados.                                                      
+      50      alvo = _sem_artigo(_sem_acento(titulo))
+      51      for t in catalogo:
+      52          if _sem_artigo(_sem_acento(t)) == alvo:
+      53              return t
+      54 +    # Não achou: procura títulos parecidos (erro de digitação) 
+         +para sugerir ao cliente.                                       
+      55      alvo = _sem_acento(titulo)
+      56      parecidos = difflib.get_close_matches(alvo, [_sem_acento(t)
+           for t in catalogo], n=3, cutoff=0.6)
+      57      sugestoes = [t for t in catalogo if _sem_acento(t) in parec
+          idos]
+     ...
+      59      raise ValueError(f"Livro '{titulo}' não encontrado no catál
+          ogo.{dica}")
+      60 
+      61 
+      62 +# Confere os itens de uma venda/devolução e troca os títulos di
+         +gitados pelos do catálogo                                      
+      63 +# (somando as quantidades se o mesmo livro aparecer duas vezes)
+         +.                                                              
+      64  def _validar_itens(itens: dict[str, int]) -> dict[str, int]:
+      65      if not itens:
+      66          raise ValueError("Informe ao menos um livro.")
+     ...
+      73      return normalizados
+      74 
+      75 
+      76 +# Busca um pedido ou gera erro se o número não existir.        
+      77  def _pedido(pedido_id: int) -> dict:
+      78      pedido = repo.obter_pedido(pedido_id)
+      79      if pedido is None:
+     ...
+      81      return pedido
+      82 
+      83 
+      84 +# Nas tools abaixo, um "raise ValueError" chega ao agente como 
+         +recusa (ToolError) com a mensagem.                             
+      85 +                                                               
+      86  # ======================= Estoque =======================
+      87  @mcp.tool(tags={"estoque"})
+      88  def consultar_livros(titulo: str | None = None) -> dict[str, di
+          ct]:
+     ...
+      100      Recusa título vazio, preço <= 0, quantidade negativa e liv
+           ro já cadastrado
+      101      (para somar unidades a um livro existente, use repor_estoq
+           ue).
+      102      """
+      103 +    # Padroniza o título: espaços simples e minúsculas, como o
+          +s do catálogo.                                                
+      104      titulo = " ".join(titulo.split()).lower()
+      105 +    # Validações (regras do Estoque).                         
+      106      if not titulo:
+      107          raise ValueError("Informe o título do livro.")
+      108      if preco_unitario <= 0:
+      109          raise ValueError("O preço unitário deve ser maior que 
+           zero.")
+      110      if quantidade < 0:
+      111          raise ValueError("A quantidade inicial não pode ser ne
+           gativa.")
+      112 +    # Livro repetido (ignorando maiúsculas, acentos e artigo):
+          + recusa e orienta a dar entrada.                              
+      113      alvo = _sem_artigo(_sem_acento(titulo))
+      114      for existente in repo.listar_livros():
+      115          if _sem_artigo(_sem_acento(existente)) == alvo:
+     ...
+      128 
+      129      Vendas já registradas não mudam: cada venda guarda o própr
+           io valor.
+      130      """
+      131 +    # Validações: precisa de ao menos um dado novo, e os valor
+          +es têm de ser válidos.                                        
+      132      if preco_unitario is None and estoque is None:
+      133          raise ValueError("Informe o novo preço e/ou a nova qua
+           ntidade em estoque.")
+      134      if preco_unitario is not None and preco_unitario <= 0:
+     ...
+      136      if estoque is not None and estoque < 0:
+      137          raise ValueError("O estoque não pode ser negativo.")
+      138      chave = _buscar_titulo(titulo)
+      139 +    # Guarda os valores de antes para a resposta mostrar "ante
+          +s → depois".                                                  
+      140      antes = repo.obter_livro(chave)
+      141      repo.atualizar_livro(
+      142          chave, round(preco_unitario, 2) if preco_unitario is n
+           ot None else None, estoque
+     ...
+      154          Os itens com os títulos como estão no catálogo.
+      155      """
+      156      venda = _validar_itens(itens)
+      157 +    # Confere TODOS os livros antes de baixar qualquer um (vet
+          +o do Estoque).                                                
+      158      for titulo, quantidade in venda.items():
+      159          disponivel = repo.obter_livro(titulo)["estoque"]
+      160          if disponivel < quantidade:
+     ...
+      170      """Devolve livros ao estoque (pedido cancelado ou compensa
+           ção de venda que falhou)."""
+      171      devolucao = _validar_itens(itens)
+      172      repo.devolver_estoque(devolucao)
+      173 +    # Devolve o estoque atualizado de cada livro.             
+      174      return {t: repo.obter_livro(t)["estoque"] for t in devoluc
+           ao}
+      175 
+      176 
+     ...
+      180      if quantidade <= 0:
+      181          raise ValueError("A quantidade de entrada deve ser mai
+           or que zero.")
+      182      chave = _buscar_titulo(titulo)
+      166 -    repo.devolver_estoque({chave: quantidade})                
+      183 +    repo.devolver_estoque({chave: quantidade})  # mesma operaç
+          +ão de soma usada na devolução                                 
+      184      return {chave: repo.obter_livro(chave)}
+      185 
+      186 
+     ...
+      209      """Muda a situação de um pedido, respeitando o fluxo:
+      210      pendente -> em trânsito -> entregue; cancelado só antes de
+            entregue.
+      211      """
+      212 +    # Padroniza o texto ("Em transito" -> "em trânsito") e con
+          +fere se a situação existe.                                    
+      213      situacao = situacao.lower().strip().replace("transito", "t
+           rânsito")
+      214      if situacao not in SITUACOES:
+      215          raise ValueError(f"Situação '{situacao}' inválida. Use
+           : {', '.join(SITUACOES)}.")
+      216      pedido = _pedido(pedido_id)
+      217      atual = pedido["situacao"]
+      218 +    # Veto da Logística: só aceita as transições previstas em 
+          +TRANSICOES.                                                   
+      219      if situacao not in TRANSICOES[atual]:
+      220          permitidas = ", ".join(sorted(TRANSICOES[atual])) or "
+           nenhuma"
+      221          raise ValueError(
+     ...
+      230  @mcp.tool(tags={"financeiro"})
+      231  def registrar_venda(pedido_id: int, itens: dict[str, int]) ->
+           dict:
+      232      """Calcula o valor (preço unitário x quantidade) e registr
+           a a venda de um pedido."""
+      214 -    _pedido(pedido_id)                                        
+      233 +    _pedido(pedido_id)  # o pedido precisa existir (a Logístic
+          +a o cria antes)                                               
+      234      venda = _validar_itens(itens)
+      235 +    # Uma linha por livro, com o valor calculado pelo preço at
+          +ual do catálogo.                                              
+      236      linhas = []
+      237      for titulo, quantidade in venda.items():
+      238          preco = repo.obter_livro(titulo)["preco_unitario"]
+     ...
+      249  def estornar_venda(pedido_id: int) -> dict:
+      250      """Estorna (lança valores negativos) tudo o que foi vendid
+           o num pedido."""
+      251      linhas = repo.vendas_do_pedido(pedido_id)
+      252 +    # Saldo por livro (vendas - estornos anteriores), para não
+          + estornar duas vezes.                                         
+      253      saldo: dict[str, tuple[int, float]] = {}
+      254      for titulo, quantidade, valor in linhas:
+      255          q, v = saldo.get(titulo, (0, 0.0))
+      256          saldo[titulo] = (q + quantidade, v + valor)
+      257 +    # O estorno usa o valor gravado na venda, não o preço atua
+          +l do livro.                                                   
+      258      estorno = [(t, -q, -round(v, 2)) for t, (q, v) in saldo.it
+           ems() if q > 0]
+      259      if not estorno:
+      260          raise ValueError(f"Pedido nº {pedido_id} não tem valor
+           es a estornar.")
+     ...
+      268      return repo.total_vendas()
+      269 
+      270 
+      271 +# Inicia o servidor; o ClienteMCP o abre como processo filho e
+          + conversa por stdin/stdout.                                   
+      272  if __name__ == "__main__":
+      273      mcp.run(show_banner=False)  # transporte stdio
+
+● Agora a interface Streamlit:
+
+● Write(src\ui\app.py)  ⎿  Added 24 lines, removed 1 line
+      24 
+      25  st.set_page_config(page_title="Livraria multiagente", page_icon
+          ="📚", layout="wide")
+      26 
+      27 +# Ícone de cada participante, usado no chat e no trace das mens
+         +agens.                                                         
+      28  ICONES = {"cliente": "🧑", "atendimento": "💬", "estoque": "📦"
+          , "logistica": "🚚", "financeiro": "💰"}
+      29 
+      30 
+      31 +# ---------- recursos criados uma única vez (st.cache_resource)
+         + ----------                                                    
+      32 +# O Streamlit roda o script de novo a cada clique; o cache evit
+         +a recriar o loop e a conexão MCP.                              
+      33 +                                                               
+      34  @st.cache_resource
+      35  def _loop():
+      36      """Um event loop numa thread própria, reaproveitado entre o
+          s reruns do Streamlit."""
+     ...
+      39      return loop
+      40 
+      41 
+      42 +# Executa uma função assíncrona (grafo, tools MCP) no loop acim
+         +a e espera o resultado.                                        
+      43  def rodar(coro):
+      44      return asyncio.run_coroutine_threadsafe(coro, _loop()).resu
+          lt()
+      45 
+     ...
+      64      from streamlit.runtime.runtime import RuntimeState
+      65 
+      66      def vigiar():
+      67 +        # Espera o Streamlit começar a desligar (verifica a cad
+         +a 0,5 s).                                                      
+      68          while Runtime.instance().state not in (RuntimeState.STO
+          PPING, RuntimeState.STOPPED):
+      69              time.sleep(0.5)
+      70          time.sleep(1)  # dá ao Streamlit a chance de terminar s
+          ozinho
+     ...
+      77          except Exception:
+      78              pass
+      79          print("\nLivraria encerrada (banco restaurado).", flush
+          =True)
+      74 -        os._exit(0)                                            
+      80 +        os._exit(0)  # encerra o processo inteiro, mesmo com th
+         +reads ainda ativas                                             
+      81 
+      82      threading.Thread(target=vigiar, name="vigia-encerramento",
+          daemon=True).start()
+      83 
+     ...
+       89          return
+       90      from asyncio.proactor_events import _ProactorBasePipeTrans
+           port
+       91 
+       92 +    # Guarda a função original do asyncio (e não aplica o ajus
+          +te duas vezes nos reruns).                                    
+       93      original = _ProactorBasePipeTransport._call_connection_los
+           t
+       94      if getattr(original, "_silenciado", False):
+       95          return
+       96 
+       97 +    # Versão que chama a original e, se der o ConnectionResetE
+          +rror, termina a limpeza em silêncio.                          
+       98      def sem_erro(self, exc):
+       99          try:
+      100              original(self, exc)
+     ...
+      109                  self._server = None
+      110              self._called_connection_lost = True
+      111 
+      112 +    # Substitui a função do asyncio pela versão acima.        
+      113      sem_erro._silenciado = True
+      114      _ProactorBasePipeTransport._call_connection_lost = sem_err
+           o
+      115 
+     ...
+      117  _silenciar_erro_conexao_windows()
+      118 
+      119 
+      120 +# ---------- funções de exibição ----------                   
+      121  def _md(texto: str) -> str:
+      122      return texto.replace("$", "\\$")  # senão "R$ ... R$" vira
+            fórmula LaTeX
+      123 
+      124 
+      125 +# Trace do turno: lista numerada "remetente → destinatário · t
+          +ipo · tool" e o conteúdo em JSON.                             
+      126  def _trace(mensagens: list[dict]) -> None:
+      127      linhas = []
+      128      for i, m in enumerate(mensagens, 1):
+     ...
+      136          st.json(mensagens, expanded=False)
+      137 
+      138 
+      139 +# Mostra uma fala do chat; nas respostas, inclui o expander co
+          +m o trace e o tempo gasto.                                    
+      140  def _mostrar(item: dict) -> None:
+      141      with st.chat_message(item["role"], avatar=ICONES["cliente"
+            if item["role"] == "user" else "atendimento"]):
+      142          st.markdown(_md(item["content"]))
+     ...
+      145                  _trace(item["mensagens"])
+      146 
+      147 
+      148 +# ---------- início da página ----------                      
+      149 +# Conexão MCP, vigia do Ctrl+C e histórico do chat (guardado n
+          +a sessão do navegador).                                       
+      150  mcp = _mcp()
+      151  _vigiar_encerramento()
+      152  if "chat" not in st.session_state:
+     ...
+      156  with st.sidebar:
+      157      st.header("⚙️ Sessão")
+      158      cliente = st.text_input("Nome do cliente", value="Cliente"
+           )
+      159 +    # Escolhe um agente para falhar na próxima venda e mostrar
+          + a compensação (saga).                                        
+      160      falha = st.radio(
+      161          "Simular falha (demonstra a compensação)",
+      162          ["nenhuma", "logistica", "financeiro"],
+      163          horizontal=True,
+      164          help="O agente escolhido falha ao processar uma venda;
+            o Atendimento desfaz os passos já feitos.",
+      165      )
+      166 +    # Nova sessão: banco original e chat limpo.               
+      167      if st.button("🔄 Nova sessão (restaurar banco)", width="st
+           retch"):
+      168          repositorio.restaurar()
+      169          st.session_state.chat = []
+     ...
+      177      "trocando mensagens num grafo LangGraph e usando tools de 
+           um servidor MCP."
+      178  )
+      179 
+      180 +# Duas colunas: chat à esquerda, painel com os dados do banco 
+          +à direita.                                                    
+      181  col_chat, col_painel = st.columns([3, 2], gap="large")
+      182 
+      183  with col_chat:
+      184 +    # Redesenha o histórico (o Streamlit apaga a tela a cada r
+          +erun).                                                        
+      185      for item in st.session_state.chat:
+      186          _mostrar(item)
+      187 +    # Novo pedido do cliente: roda um turno no grafo e mostra 
+          +a resposta com o trace.                                       
+      188      if pergunta := st.chat_input("Ex.: Quero 2 Dom Casmurro · 
+           Como está o pedido 1? · Cancele o pedido 1"):
+      189          usuario = {"role": "user", "content": pergunta}
+      190          st.session_state.chat.append(usuario)
+     ...
+      206              st.error(f"Erro inesperado: {type(e).__name__}: {e
+           }")
+      207 
+      208  # Desenhado depois do chat para já refletir o que os agentes a
+           lteraram.
+      209 +# O painel lê os dados pelas tools do servidor MCP (método ler
+          +), sem acessar o banco direto.                                
+      210  with col_painel:
+      211      aba_estoque, aba_pedidos, aba_vendas = st.tabs(["📦 Estoqu
+           e", "🚚 Pedidos", "💰 Financeiro"])
+      212 +    # Aba Estoque: catálogo com preço e quantidade.           
+      213      with aba_estoque:
+      214          livros = rodar(mcp.ler("consultar_livros"))
+      215          st.dataframe(
+     ...
+      218              height=420,
+      219              column_config={"Preço (R$)": st.column_config.Numb
+           erColumn(format="%.2f")},
+      220          )
+      221 +    # Aba Pedidos: número, cliente, situação e valor de cada p
+          +edido.                                                        
+      222      with aba_pedidos:
+      223          pedidos = rodar(mcp.ler("listar_pedidos"))
+      224          if pedidos:
+     ...
+      229              )
+      230          else:
+      231              st.info("Nenhum pedido ainda.")
+      232 +    # Aba Financeiro: totais vendido, estornado e líquido.    
+      233      with aba_vendas:
+      234          totais = rodar(mcp.ler("total_vendas"))
+      235          c1, c2, c3 = st.columns(3)
+
+● Agora os testes. Neles vou usar edições pontuais, porque já têm bastante
+  comentário:
+
+  Read 2 files (ctrl+o to expand)
+
+● Update(tests\teste_llm.py)
+  ⎿  Added 2 lines, removed 1 line
+      24      ("Como está o meu pedido 1?", "consultar_pedido", None),
+      25      ("onde está meu pedido 1?", "consultar_pedido", None),
+      26      ("meu pedido 1 já foi entregue?", "consultar_pedido", None)
+          ,
+      27 -    ("como está o pedido 1", "consultar_pedido", None),  # perg
+         -unta sem "?"    # pedido a caminho                             
+      27 +    ("como está o pedido 1", "consultar_pedido", None),  # perg
+         +unta sem "?"                                                   
+      28 +    # pedido a caminho                                         
+      29      ("O pedido 1 saiu para entrega", "atualizar_pedido", "em tr
+          ânsito"),
+      30      ("o pedido 1 está a caminho", "atualizar_pedido", "em trâns
+          ito"),
+      31      ("despachei o pedido 1", "atualizar_pedido", "em trânsito")
+          ,
+
+● Update(tests\teste_llm.py)
+  ⎿  Added 1 line, removed 1 line
+      41      ("Quero cancelar o pedido 3", "cancelar_pedido", None),
+      42      ("desisti do pedido 1", "cancelar_pedido", None),
+      43      ("não quero mais o pedido 2", "cancelar_pedido", None),
+      44 -    # estoque: entrada de livro já cadastrado x cadastro de liv
+         -ro novo (situação = preço esperado)                            
+      44 +    # estoque: entrada de livro já cadastrado x cadastro de liv
+         +ro novo (valor = preço esperado)                               
+      45      ("Chegaram 5 unidades de Sagarana", "repor_estoque", None),
+      46      ("Cadastre o livro O Primo Basílio, preço R$ 45,90, 6 unida
+          des", "cadastrar_livro", 45.90),
+      47      ("novo livro: Dom Quixote, R$ 59,90, 3 exemplares", "cadast
+          rar_livro", 59.90),
+
+● Update(tests\teste_llm.py)
+  ⎿  Added 3 lines
+      62  async def main():
+      63      print(f"Modelo: {MODELO}\n")
+      64      acertos, tempos = 0, []
+      65 +    # Para cada frase: LLM real + regras de conferência (o mesm
+         +o que o Atendimento faz),                                      
+      66 +    # sem acionar os outros agentes nem mexer no banco.        
+      67      for texto, acao, situacao in CASOS:
+      68          inicio = time.perf_counter()
+      69          try:
+      70              r = _conferir(texto, await interpretar(texto))
+      71              obtido = r.model_dump(exclude_defaults=True)
+      72 +            # Acerto = ação certa + valor esperado (situação, p
+         +reço ou campos da atualização).                                
+      73              if isinstance(situacao, dict):
+      74                  confere = all(getattr(r, campo) == valor for ca
+          mpo, valor in situacao.items())
+      75              else:
+
+● Update(tests\teste_llm.py)
+  ⎿  Added 2 lines, removed 1 line
+      75              else:
+      76                  confere = situacao is None or (r.preco if acao
+          == "cadastrar_livro" else r.situacao) == situacao
+      77              ok = r.acao == acao and confere
+      78 -        except Exception as e:                                 
+      78 +        except Exception as e:  # erro do LLM conta como falha,
+         + sem interromper o teste                                       
+      79              obtido, ok = f"ERRO {type(e).__name__}: {e}", False
+      80 +        # Tempo de cada frase e resultado na tela (OK ou XX).  
+      81          tempos.append(time.perf_counter() - inicio)
+      82          acertos += ok
+      83          print(f"{'OK ' if ok else 'XX '} {tempos[-1]:5.1f}s  {t
+          exto!r}\n      -> {obtido}")
+
+● Update(tests\teste_llm.py)
+  ⎿  Added 1 line
+      81          tempos.append(time.perf_counter() - inicio)
+      82          acertos += ok
+      83          print(f"{'OK ' if ok else 'XX '} {tempos[-1]:5.1f}s  {t
+          exto!r}\n      -> {obtido}")
+      84 +    # Resumo: total de acertos e tempo médio por frase.        
+      85      print(f"\n{acertos}/{len(CASOS)} acertos · média {sum(tempo
+          s) / len(tempos):.1f}s (1ª chamada inclui carregar o modelo)")
+      86 
+      87 
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 2 lines
+      12  from src.banco import repositorio as repo
+      13  from src.grafo import atender
+      14 
+      15 +# Intenções prontas, no lugar do que o LLM devolveria (a chave 
+         +é o "texto" do turno).                                         
+      16 +# Assim o teste é rápido, não depende do Ollama e testa só as r
+         +egras dos agentes.                                             
+      17  INTENCOES = {
+      18      "compra": Intencao(acao="comprar", itens=[Item(titulo="Dom 
+          Casmurro", quantidade=2), Item(titulo="macunaima", quantidade=1
+          )]),
+      19      "compra sem estoque": Intencao(acao="comprar", itens=[Item(
+          titulo="o tempo e o vento", quantidade=5)]),
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 3 lines
+      40  }
+      41 
+      42 
+      43 +# Substitui o LLM: devolve a intenção fixa correspondente ao te
+         +xto.                                                           
+      44  async def fixo(texto: str) -> Intencao:
+      45      return INTENCOES[texto]
+      46 
+      47 
+      48 +# Caminho percorrido pelas mensagens no turno, ex.: "cliente → 
+         +atendimento → estoque → ...".                                  
+      49  def caminho(estado) -> str:
+      50      return " → ".join([estado["mensagens"][0]["de"]] + [m["para
+          "] for m in estado["mensagens"]])
+      51 
+      52 
+      53 +# Roda um turno pelo grafo real (agentes + servidor MCP) e most
+         +ra o caminho e a resposta.                                     
+      54  async def rodar(mcp, texto, falhar=None):
+      55      estado = await atender(texto, mcp, cliente="Ana", falhar=fa
+          lhar, interpretar=fixo)
+      56      print(f"\n### {texto}{' (falha: ' + ','.join(falhar) + ')'
+          if falhar else ''}")
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 2 lines
+      62  async def main():
+      63      repo.restaurar()
+      64      mcp = await ClienteMCP().conectar()
+      65 +    # Os passos dependem um do outro (o banco não é restaurado 
+         +entre eles); cada assert confere o banco.                      
+      66      try:
+      67 +        # Venda normal: baixa o estoque e registra o valor.    
+      68          e = await rodar(mcp, "compra")
+      69          assert "Venda concluída" in e["resposta"] and "Pedido n
+          º 1" in e["resposta"]
+      70          assert repo.obter_livro("dom casmurro")["estoque"] == 8
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 1 line
+      71          assert repo.obter_livro("macunaíma")["estoque"] == 2
+      72          assert repo.total_vendas()["vendido"] == round(2 * 39.9
+          0 + 34.90, 2)
+      73 
+      74 +        # Veto do Estoque: o fluxo para no Estoque e Logística/
+         +Financeiro não são acionados.                                  
+      75          e = await rodar(mcp, "compra sem estoque")
+      76          assert caminho(e) == "cliente → atendimento → estoque →
+           atendimento → cliente"
+      77          assert repo.obter_livro("o tempo e o vento")["estoque"]
+           == 1
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 1 line
+      82          e = await rodar(mcp, "catalogo")
+      83          assert "Sagarana" in e["resposta"]
+      84 
+      85 +        # Situações do pedido: consulta, transição inválida (ve
+         +to da Logística) e despacho.                                   
+      86          await rodar(mcp, "pedido 1")
+      87          e = await rodar(mcp, "entregue 1")  # pendente -> entre
+          gue não pode
+      88          assert "não pode" in e["resposta"]
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 1 line
+      110          assert repo.obter_livro("dom casmurro")["estoque"] ==
+           10
+      111          assert repo.total_vendas()["liquido"] == 0
+      112 
+      113 +        # Entrada de livros: soma ao estoque (4 + 10).        
+      114          e = await rodar(mcp, "repor")
+      115          assert repo.obter_livro("sagarana")["estoque"] == 14
+      116 
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 1 line
+      151              raise AssertionError("deveria recusar estoque nega
+           tivo")
+      152          except ToolError as erro:
+      153              print("\n### estoque negativo recusado ->", erro)
+      154 +        # Total de vendas e pedido sem número (o Atendimento p
+          +ergunta, sem acionar agentes).                                
+      155          await rodar(mcp, "total")
+      156          e = await rodar(mcp, "sem numero")
+      157          assert e["resposta"] == "Qual é o número do pedido?"
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 1 line, removed 1 line
+      163          except PermissionError as erro:
+      164              print("\n### permissão negada ->", erro)
+      165          print("\nTODOS OS TESTES PASSARAM")
+      166 -    finally:                                                  
+      166 +    finally:  # mesmo se um assert falhar: fecha o MCP e resta
+          +ura o banco                                                   
+      167          await mcp.fechar()
+      168          repo.restaurar()
+      169 
+
+● Comentários prontos. Agora devolvo o fim de linha CRLF aos arquivos que já
+  usavam esse formato e confiro com a AST que nenhuma linha de código mudou:
+
+● Bash(cd "C:/Users/Alessandro/Documents/programacao/multiagente_livraria" &&
+      for f in src/agentes/atendimento.py src/agentes/estoque.py
+      src/agentes/llm.py src/servido…)
+  ⎿  src/__init__.py:              ASCII text, with no line terminators
+     src/cli.py:                   Python script, Unicode text, UTF-8 text
+     executable
+     … +20 lines (ctrl+o to expand)
+  ⎿  Updated src\agentes\estoque.py +68 -68
+       1 -"""Agente Estoque (regras, sem LLM): consulta, cadastro de livr
+         -o novo, atualização de preço/estoque, baixa, devolução e entrad
+         -a de livros.                                                   
+       2 -                                                               
+       3 -Veta a venda quando falta livro: o fluxo para aqui e Logística/
+         -Financeiro não são acionados.                                  
+       4 -"""                                                            
+       5 -from langchain_core.runnables import RunnableConfig            
+       6 -                                                               
+       7 -from src.agentes.base import usar_tool                         
+       8 -from src.agentes.estado import Estado, mensagem, ultima        
+       9 -                                                               
+      10 -EU = "estoque"                                                 
+      11 -                                                               
+      12 -                                                               
+      13 -# Nó do grafo: lê a última mensagem recebida e decide o que faz
+         -er pelo "tipo" da tarefa.                                      
+      14 -async def agente_estoque(estado: Estado, config: RunnableConfig
+         -) -> dict:                                                     
+      15 -    msg = ultima(estado)                                       
+      16 -    tipo, dados = msg["tipo"], msg["conteudo"]                 
+      17 -                                                               
+      18 -    # 1º passo da venda: dá baixa nos livros. Se faltar estoque
+         -, veta e devolve ao Atendimento.                               
+      19 -    if tipo == "venda":                                        
+      20 -        ok, r = await usar_tool(config, EU, "baixar_estoque", {
+         -"itens": dados["itens"]})                                      
+      21 -        if not ok:                                             
+      22 -            return {"mensagens": [mensagem(EU, "atendimento", "
+         -recusado", {"motivo": r}, "baixar_estoque")]}                  
+      23 -        # Baixa feita: se algo falhar adiante, estes livros pre
+         -cisam voltar (compensação).                                    
+      24 -        desfazer = mensagem("atendimento", EU, "compensar_estoq
+         -ue", {"itens": r})                                             
+      25 -        # Passa a venda adiante para a Logística criar o pedido
+         -.                                                              
+      26 -        return {                                               
+      27 -            "mensagens": [mensagem(EU, "logistica", "criar_pedi
+         -do", {"itens": r}, "baixar_estoque")],                         
+      28 -            "compensacoes": [*estado.get("compensacoes", []), d
+         -esfazer],                                                      
+      29 -        }                                                      
+      30 -                                                               
+      31 -    # Consulta de preço/estoque de um livro ou do catálogo inte
+         -iro.                                                           
+      32 -    if tipo == "consultar_livros":                             
+      33 -        ok, r = await usar_tool(config, EU, "consultar_livros",
+         - {"titulo": dados.get("titulo")})                              
+      34 -        resposta = ("livros", {"livros": r}) if ok else ("recus
+         -ado", {"motivo": r})                                           
+      35 -        return {"mensagens": [mensagem(EU, "atendimento", *resp
+         -osta, "consultar_livros")]}                                    
+      36 -                                                               
+      37 -    # Entrada de livros já cadastrados: SOMA unidades ao estoqu
+         -e.                                                             
+      38 -    if tipo == "repor":                                        
+      39 -        ok, r = await usar_tool(config, EU, "repor_estoque", da
+         -dos)                                                           
+      40 -        resposta = ("reposto", {"livros": r}) if ok else ("recu
+         -sado", {"motivo": r})                                          
+     … +96 lines (ctrl+o to expand)
+  ⎿  Updated src\agentes\llm.py +91 -91
+       1 -"""Interpretação do pedido do cliente pelo LLM local (Ollama), 
+         -com saída validada pelo Pydantic."""                           
+       2 -from functools import lru_cache                                
+       3 -from typing import Literal                                     
+       4 -                                                               
+       5 -from langchain_ollama import ChatOllama                        
+       6 -from pydantic import BaseModel, Field                          
+       7 -                                                               
+       8 -from src.config import MODELO, NUM_CTX, OLLAMA_URL, TIMEOUT_LLM
+       9 -                                                               
+      10 -                                                               
+      11 -# Um livro citado pelo cliente (título como foi escrito + quant
+         -idade, mínimo 1).                                              
+      12 -class Item(BaseModel):                                         
+      13 -    titulo: str = Field(description="título do livro, como o cl
+         -iente escreveu")                                               
+      14 -    quantidade: int = Field(default=1, ge=1)                   
+      15 -                                                               
+      16 -                                                               
+      17 -# Formato que o LLM deve devolver: a ação desejada e os dados e
+         -xtraídos do texto.                                             
+      18 -# O Pydantic valida a resposta; se o modelo inventar uma ação o
+         -u um campo inválido, dá erro.                                  
+      19 -class Intencao(BaseModel):                                     
+      20 -    acao: Literal[                                             
+      21 -        "comprar",                                             
+      22 -        "consultar_livro",                                     
+      23 -        "cadastrar_livro",                                     
+      24 -        "atualizar_livro",                                     
+      25 -        "consultar_pedido",                                    
+      26 -        "atualizar_pedido",                                    
+      27 -        "cancelar_pedido",                                     
+      28 -        "repor_estoque",                                       
+      29 -        "total_vendas",                                        
+      30 -        "outro",                                               
+      31 -    ]                                                          
+      32 -    itens: list[Item] = Field(default_factory=list)            
+      33 -    pedido_id: int | None = None                               
+      34 -    preco: float | None = Field(default=None, description="preç
+         -o unitário em reais (cadastrar_livro/atualizar_livro)")        
+      35 -    estoque: int | None = Field(default=None, ge=0, description
+         -="nova quantidade exata em estoque (só atualizar_livro)")      
+      36 -    situacao: Literal["em trânsito", "entregue"] | None = None 
+      37 -                                                               
+      38 -                                                               
+      39 -# Prompt do sistema: descreve cada ação e dá exemplos (few-shot
+         -) para o modelo pequeno acertar.                               
+      40 -# Atenção: mudar os exemplos altera o comportamento do modelo; 
+         -rode o tests.teste_llm depois.                                 
+     … +142 lines (ctrl+o to expand)
+  ⎿  … +3 files changed
+     src\agentes\atendimento.py
+     src\banco\repositorio.py
+     src\servidor_mcp\servidor.py
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● O AST ficou idêntico ao último commit nos 22 arquivos, então só entraram
+  comentários, e o diff também está pequeno. Vou rodar teste_fluxos por
+  garantia. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Testes passaram. Vou agora enxugar as seções mais longas e técnicas do README
+  e as notas de "Rodando o projeto", deixando o roteiro e os exemplos como
+  estão. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Update(README.md)
+  ⎿  Added 3 lines, removed 3 lines
+      37  | Testes dos fluxos entre agentes (sem LLM) | `python -m tests.
+          teste_fluxos` |
+      38  | Teste de interpretação do LLM (acertos e tempo) | `python -m
+          tests.teste_llm` |
+      39 
+      40 -- O banco SQLite (`dados/livraria.db`) é criado automaticamente
+         - e volta aos dados originais ao iniciar o app e no botão **Nova
+         - sessão**. Os erros das tools do servidor MCP ficam em `dados/s
+         -ervidor_mcp.log`.                                              
+      41 -- A primeira resposta demora mais porque o Ollama carrega o mod
+         -elo na memória (cerca de 45 s em CPU; cerca de 3 s com GPU); as
+         - seguintes levam poucos segundos em CPU e menos de 1 s com GPU.
+      42 -- Na barra lateral, **Simular falha** faz a Logística ou o Fina
+         -nceiro falhar durante uma venda, para demonstrar a compensação 
+         -(saga).                                                        
+      40 +- O banco (`dados/livraria.db`) volta aos dados originais ao in
+         +iciar o app e no botão **Nova sessão**. Erros das tools MCP fic
+         +am em `dados/servidor_mcp.log`.                                
+      41 +- A 1ª resposta é mais lenta (o Ollama carrega o modelo): ~45 s
+         + em CPU, ~3 s com GPU. Depois: poucos segundos em CPU, < 1 s co
+         +m GPU.                                                         
+      42 +- **Simular falha** (barra lateral) faz a Logística ou o Financ
+         +eiro falhar numa venda, para demonstrar a compensação (saga).  
+      43 
+      44  *Exemplos de pedidos no chat*
+      45  - `Quero 2 Dom Casmurro e 1 Iracema`
+
+● Update(README.md)  ⎿  Added 2 lines, removed 2 lines
+      143 
+      144  7. Como as decisões são tomadas?
+      145  R: Em dois níveis:
+      146 -   -7.1 Atendimento (com LLM): interpreta o pedido do cliente,
+          - identifica a intenção (venda, consulta de livro, cadastro ou 
+          -atualização de livro, consulta ou atualização de pedido) e ext
+          -rai os dados (título, quantidade, preço, estoque, nº do pedido
+          -) em formato validado (Pydantic); regras conferem o modelo peq
+          -ueno: palavras-chave confirmam a situação de entrega (ex.: "de
+          -spachei" → em trânsito, "o cliente recebeu" → entregue, e uma 
+          -afirmação sobre o "pedido N" nunca vira consulta nem ação de l
+          -ivro) o preço escrito no texto ("R$ 45,90") prevalece no cadas
+          -tro e na atualização, e o número após "estoque"/"quantidade" v
+          -ira o estoque exato ("o estoque de Senhora é 3" é atualização,
+          - não consulta);                                               
+      146 +   -7.1 Atendimento (com LLM): identifica a intenção do client
+          +e e extrai os dados (título, quantidade, preço, nº do pedido),
+          + validados pelo Pydantic; em seguida, regras simples conferem 
+          +o modelo pequeno (ex.: "despachei" → em trânsito, o preço escr
+          +ito "R$ 45,90" prevalece, perguntas nunca alteram dados);     
+      147     -7.2 demais agentes (regras do seu domínio):
+      148 -       - Estoque: aprova ou recusa a venda conforme a quantida
+          -de disponível; recusa cadastrar livro repetido, sem preço ou c
+          -om preço/quantidade inválidos; recusa atualizar livro inexiste
+          -nte, com preço <= 0 ou estoque negativo;                      
+      148 +       - Estoque: recusa a venda sem estoque suficiente, o cad
+          +astro de livro repetido e preço ou estoque inválidos;         
+      149         - Financeiro: calcula e registra o valor da venda;
+      150         - Logística: só aceita mudanças de situação válidas (pe
+           ndente → em trânsito → entregue; cancelado apenas antes de ent
+           regue);
+      151     -7.3 o Atendimento tem a autoridade sobre o fluxo, mas cada
+            agente pode vetar o que fere sua regra.
+
+● Update(README.md)
+  ⎿  Added 1 line, removed 2 lines
+      154  R: Por especialidade:
+      155     -8.1 cada agente executa apenas as tarefas do seu domínio e
+            só tem acesso às suas tools no servidor MCP;
+      156     -8.2 o banco SQLite (livros, vendas, pedidos) é um recurso
+           compartilhado, acessado somente pelo servidor MCP;
+      157 -   -8.3 o modelo de LLM (Ollama, local, CPU) é único e compart
+          -ilhado, usado principalmente pelo Atendimento para            
+      158 -  economizar processamento.                                   
+      157 +   -8.3 o LLM (Ollama, local) é usado só pelo Atendimento, par
+          +a economizar processamento.                                   
+      158 
+      159  9. Como conflitos são tratados, quando existem?
+      160  R:
+
+● Update(README.md)
+  ⎿  Added 2 lines, removed 2 lines
+      163     -9.3 situação de pedido inválida (ex.: entregue → pendente)
+           : a Logística recusa a alteração;
+      164     -9.4 cancelamento: a Logística muda o pedido para "cancelad
+           o", o Estoque devolve os livros e o Financeiro registra o esto
+           rno; pedido já entregue não pode ser cancelado;
+      165     -9.5 ordem do fluxo: a venda só é registrada depois da baix
+           a no estoque, evitando vender o que não existe;
+      166 -   -9.6 cadastro de livro que já existe (ignorando maiúsculas,
+          - acentos e artigo): o Estoque recusa e orienta a registrar uma
+          - entrada de estoque; cadastro sem preço: o Atendimento pede os
+          - dados antes de acionar o Estoque;                            
+      167 -   9.7 mudança de preço depois de uma venda: as vendas já regi
+          -stradas não mudam (cada venda guarda o próprio valor), então u
+          -m cancelamento estorna o valor pago, não o preço novo.        
+      166 +   -9.6 cadastro de livro que já existe: o Estoque recusa e or
+          +ienta a registrar uma entrada; se faltar o preço, o Atendiment
+          +o pergunta antes de acionar o Estoque;                        
+      167 +   -9.7 mudança de preço depois de uma venda: cada venda guard
+          +a o próprio valor, então o cancelamento estorna o valor pago, 
+          +não o preço novo.                                             
+      168 
+      169  10. O que acontece quando algum componente falha?
+      170  R: As falhas ficam isoladas no agente que falhou:
+
+● Update(README.md)
+  ⎿  Added 5 lines, removed 6 lines
+      168 
+      169  10. O que acontece quando algum componente falha?
+      170  R: As falhas ficam isoladas no agente que falhou:
+      171 -   -10.1 Ollama fora do ar ou lento demais: o Atendimento resp
+          -onde com uma mensagem de erro amigável e nenhum dado é alterad
+          -o;                                                            
+      172 -   -10.2 resposta inválida do LLM: a validação (Pydantic) dete
+          -cta, o sistema tenta mais uma vez e, se falhar, pede ao client
+          -e para reformular;                                            
+      173 -   -10.3 falha do servidor MCP: o agente devolve o erro ao Ate
+          -ndimento, que avisa o cliente em vez de travar;               
+      174 -   -10.4 falha no meio de uma venda (ex.: estoque baixado, ped
+          -ido criado e Financeiro falhou): o Atendimento executa as comp
+          -ensações em ordem inversa, cancelando o pedido e devolvendo os
+          - livros ao estoque (padrão saga); nenhum valor é cobrado;     
+      175 -   -10.5 dados inconsistentes: o botão "Nova sessão" restaura 
+          -o banco original;                                             
+      176 -   -10.6 cada passo e cada erro aparecem no trace da interface
+          -, facilitando a demonstração.                                 
+      171 +   -10.1 Ollama fora do ar: o Atendimento avisa o cliente e ne
+          +nhum dado é alterado;                                         
+      172 +   -10.2 resposta inválida do LLM: o Pydantic detecta, o siste
+          +ma tenta de novo e, se falhar, pede para reformular;          
+      173 +   -10.3 falha do servidor MCP: o agente devolve o erro ao Ate
+          +ndimento, que avisa o cliente sem travar;                     
+      174 +   -10.4 falha no meio de uma venda: o Atendimento desfaz os p
+          +assos já feitos em ordem inversa (cancela o pedido e devolve o
+          +s livros), padrão saga; nada é cobrado;                       
+      175 +   -10.5 o botão "Nova sessão" restaura o banco, e cada erro a
+          +parece no trace da interface.                                 
+      176 
+      177  11. Quais conceitos estudados foram aplicados?
+      178  R: Conceitos aplicados:
+
+● Update(README.md)
+  ⎿  Added 8 lines, removed 8 lines
+      180 
+      181  12. Onde esses conceitos aparecem na implementação?
+      182  R:
+      183 -   -12.1 arquitetura supervisor: `src/agentes/atendimento.py` 
+          -recebe o cliente, escolhe o agente responsável (`_despachar`) 
+          -e redige a resposta; os demais agentes sempre devolvem o resul
+          -tado a ele;                                                   
+      184 -   -12.2 mensagens entre agentes: `src/agentes/estado.py` defi
+          -ne a mensagem (remetente, destinatário, tipo, conteúdo) e o es
+          -tado compartilhado com a lista de mensagens do turno;         
+      185 -   -12.3 LangGraph: `src/grafo.py` monta o StateGraph com os 4
+          - agentes como nós; o destinatário da última mensagem decide o 
+          -próximo nó (arestas condicionais);                            
+      186 -   -12.4 MCP: `src/servidor_mcp/servidor.py` expõe 13 tools, c
+          -ada uma com a tag do agente dono (o Estoque tem 6: consultar, 
+          -cadastrar, atualizar, baixar, devolver e repor); `src/agentes/
+          -mcp_cliente.py` só deixa cada agente chamar as tools da sua ta
+          -g;                                                            
+      187 -   -12.5 decisão com LLM e validação: `src/agentes/llm.py` usa
+          - o Ollama para devolver a intenção em JSON validado pelo Pydan
+          -tic (`Intencao`);                                             
+      188 -   -12.6 regras e veto: `src/agentes/estoque.py`, `logistica.p
+          -y` e `financeiro.py`, com as validações do servidor (estoque i
+          -nsuficiente, transições de situação permitidas);              
+      189 -   -12.7 isolamento de falhas e compensação: `src/agentes/base
+          -.py` (`usar_tool` transforma qualquer erro em mensagem, sem tr
+          -avar o grafo) e a lista `compensacoes` do estado, executada pe
+          -lo Atendimento em ordem inversa;                              
+      190 -   -12.8 interface: `src/ui/app.py` mostra o chat, o trace das
+          - mensagens entre agentes e o painel de estoque, pedidos e fina
+          -nceiro.                                                       
+      183 +   -12.1 supervisor: `src/agentes/atendimento.py` escolhe o ag
+          +ente responsável (`_despachar`) e redige a resposta;          
+      184 +   -12.2 mensagens: `src/agentes/estado.py` define a mensagem 
+          +(de, para, tipo, conteúdo) e o estado compartilhado;          
+      185 +   -12.3 LangGraph: `src/grafo.py` liga os 4 agentes (nós); o 
+          +destinatário da última mensagem decide o próximo nó;          
+      186 +   -12.4 MCP: `src/servidor_mcp/servidor.py` tem 13 tools, cad
+          +a uma marcada com o agente dono; `src/agentes/mcp_cliente.py` 
+          +bloqueia tools de outro agente;                               
+      187 +   -12.5 LLM: `src/agentes/llm.py` devolve a intenção em JSON 
+          +validado pelo Pydantic;                                       
+      188 +   -12.6 regras e veto: `estoque.py`, `logistica.py` e `financ
+          +eiro.py`, com as validações do servidor MCP;                  
+      189 +   -12.7 falhas e compensação: `src/agentes/base.py` (`usar_to
+          +ol` transforma erro em mensagem) e a lista `compensacoes` do e
+          +stado;                                                        
+      190 +   -12.8 interface: `src/ui/app.py` (chat, trace das mensagens
+          + e painel de estoque, pedidos e financeiro).                  
+      191 
+      192  13. Como o funcionamento do sistema foi testado?
+      193  R:
+
+● Update(README.md)
+  ⎿  Added 3 lines, removed 3 lines
+      191 
+      192  13. Como o funcionamento do sistema foi testado?
+      193  R:
+      194 -   -13.1 `tests/teste_fluxos.py`: testa os fluxos sem LLM (int
+          -enções fixas) e confere o banco a cada passo: venda, falta de 
+          -estoque, livro inexistente com sugestão, transição de situação
+          - inválida, falha simulada no Financeiro e na Logística (compen
+          -sação), cancelamento com devolução e estorno, cadastro de livr
+          -o novo (e venda dele em seguida), cadastro repetido ou sem pre
+          -ço recusado, atualização de preço e de estoque exato (com esto
+          -rno pelo valor original da venda), livro inexistente e estoque
+          - negativo recusados, e permissão negada a tool de outro agente
+          -;                                                             
+      195 -   -13.2 `tests/teste_llm.py`: mede se o Atendimento identific
+          -a a intenção certa em 35 frases com variações (compra, consult
+          -a, pedido a caminho, pedido entregue, cancelamento, entrada, c
+          -adastro e atualização de livro etc.) e quanto tempo leva;     
+      196 -   -13.3 teste manual pela interface Streamlit, acompanhando o
+          - trace das mensagens e o painel lateral.                      
+      194 +   -13.1 `tests/teste_fluxos.py` (sem LLM): percorre todos os 
+          +fluxos (venda, cancelamento, cadastro, atualização, recusas, f
+          +alhas simuladas e permissões) conferindo o banco a cada passo;
+      195 +   -13.2 `tests/teste_llm.py`: mede acertos e tempo do Atendim
+          +ento em 35 frases com variações;                              
+      196 +   -13.3 teste manual na interface, seguindo o roteiro acima. 
+      197 
+      198  14. Quais resultados demonstram as vantagens ou desvantagens d
+           a solução?
+      199  R:
+
+● Update(README.md)
+  ⎿  Added 3 lines, removed 3 lines
+      197 
+      198  14. Quais resultados demonstram as vantagens ou desvantagens d
+           a solução?
+      199  R:
+      200 -   -14.1 llama3.2:3b (padrão): em CPU (PC de casa), 23/23 inte
+          -nções corretas, média de cerca de 3 s por pedido (a 1ª chamada
+          - leva cerca de 45 s para carregar o modelo); no notebook do cu
+          -rso com GPU (RTX 4050, 6 GB), 35/35 corretas (já com o cadastr
+          -o e a atualização de livros), média de 0,5 s (1ª chamada cerca
+          - de 3 a 6 s);                                                 
+      201 -   -14.2 qwen3.5:2b (alternativo): 10/11 corretas no teste ini
+          -cial, cerca de 17 s por pedido, e confundiu "saiu para entrega
+          -" com "entregue";                                             
+      202 -   -14.3 sem a regra de conferência, o llama3.2:3b errou 3 de 
+          -14 variações sobre a situação de entrega, o que mostra o limit
+          -e de um modelo pequeno e o ganho de combinar LLM com regras; a
+          -o acrescentar os exemplos de cadastro no prompt, o modelo pass
+          -ou a errar 2 frases que acertava antes ("me vê 3 exemplares…" 
+          -virou consulta e "pedido 1 enviado pela transportadora" virou 
+          -entrada de estoque); e "O cliente recebeu o pedido 1" (com mai
+          -úscula) virou consulta; foi corrigido deixando um único exempl
+          -o de cadastro no fim do prompt e reforçando a regra de conferê
+          -ncia (uma afirmação sobre o "pedido N" com palavras de uma úni
+          -ca situação é atualização; perguntas não mudam nada), por isso
+          - o teste_llm deve ser rodado de novo a cada mudança no prompt;
+      200 +   -14.1 llama3.2:3b (padrão): 23/23 corretas em CPU (~3 s por
+          + pedido) e 35/35 com GPU (~0,5 s por pedido);                 
+      201 +   -14.2 qwen3.5:2b (alternativo): 10/11 corretas, ~17 s por p
+          +edido;                                                        
+      202 +   -14.3 o modelo pequeno erra sozinho (3 de 14 frases de entr
+          +ega sem as regras) e muda de comportamento quando o prompt mud
+          +a; as regras de conferência corrigiram isso, mostrando o ganho
+          + de combinar LLM com regras (por isso o teste_llm é rodado a c
+          +ada mudança no prompt);                                       
+      203     -14.4 vantagens: só 1 chamada ao LLM por pedido (os outros
+           agentes usam regras), por isso o sistema roda em CPU; falhas n
+           ão deixam o banco inconsistente (compensação testada); cada ag
+           ente é testável isoladamente;
+      204     -14.5 desvantagens: mais componentes e mensagens que a vers
+           ão com 1 agente; as respostas ao cliente são textos fixos (men
+           os naturais); o modelo pequeno depende de exemplos no prompt.
+      205 
+
+● Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      205 
+      206  15. Quais são as limitações e possíveis melhorias?
+      207  R:
+      208 -   -15.1 limitações: o Atendimento não lembra os turnos anteri
+          -ores (ex.: "cancele aquele pedido" sem o número); um cliente p
+          -or vez; sem login nem pagamento real; não há controle de quem 
+          -pode mudar a situação do pedido ou cadastrar livros (cliente o
+          -u funcionário); não é possível remover livros do catálogo;    
+      208 +   -15.1 limitações: o Atendimento não lembra os turnos anteri
+          +ores; um cliente por vez; sem login, pagamento real nem perfis
+          + (cliente/funcionário); não é possível remover livros do catál
+          +ogo;                                                          
+      209     -15.2 melhorias: memória da conversa (checkpointer do LangG
+           raph), LLM também para redigir as respostas (com GPU), remoção
+            de livros, perfis de usuário (cliente/funcionário), agentes e
+           m processos separados e mais testes automatizados.
+      210 
+      211 
+
+  Ran 1 shell command, wrote 1 memory (ctrl+o to expand)
+
+● Bom dia! Coloquei comentários em todos os códigos do projeto e enxuguei as
+  respostas longas do README. Os comentários não mudaram o código: a estrutura
+  de cada arquivo continua idêntica à do último commit, e o teste_fluxos passou
+  inteiro. O teste_llm não rodei de novo, porque nenhuma linha de código mudou.
+
+  O que li no arquivo de ontem
+  - Os dois testes passaram no notebook: 23/23 frases, cerca de 0,5 s por pedido
+    com a placa de vídeo.
+  - Entraram duas tools novas no Estoque: cadastrar_livro e atualizar_livro. O
+    servidor agora tem 13 tools e o teste_llm tem 35 frases, todas corretas.
+  - O README já estava atualizado com esses ajustes (passos 10 a 15 do roteiro).
+
+  Comentários nos códigos
+  - Foram comentados os 16 arquivos com código (src/ e tests/), sempre em
+    português. Cada trecho diz o que faz e por quê, por exemplo:
+    - o roteador do grafo;
+    - os passos da venda e do cancelamento em cada agente;
+    - cada regra que confere o LLM;
+    - as validações do servidor MCP;
+    - o painel da interface.
+  - Num ponto do tests/teste_llm.py, um comentário tinha grudado no da linha
+    anterior (# pergunta sem "?"    # pedido a caminho). Separei os dois.
+
+  README, respostas resumidas
+
+  ┌───────────┬───────────────────────────┬────────────────────────────────┐
+  │ Resposta  │           Antes           │             Agora              │
+  ├───────────┼───────────────────────────┼────────────────────────────────┤
+  │ 7.1       │ Um parágrafo longo com    │ Uma frase com 3 exemplos       │
+  │           │ todas as regras           │                                │
+  ├───────────┼───────────────────────────┼────────────────────────────────┤
+  │ 10        │ 6 itens                   │ 5 itens curtos                 │
+  ├───────────┼───────────────────────────┼────────────────────────────────┤
+  │ 12        │ Caminho e detalhes de     │ Uma linha por conceito         │
+  │           │ cada arquivo              │                                │
+  ├───────────┼───────────────────────────┼────────────────────────────────┤
+  │ 13.1      │ A lista de todos os       │ Uma linha                      │
+  │           │ cenários testados         │                                │
+  ├───────────┼───────────────────────────┼────────────────────────────────┤
+  │ 14.1 e    │ Histórico detalhado dos   │ Números principais e a         │
+  │ 14.3      │ erros do modelo           │ conclusão (LLM + regras)       │
+  └───────────┴───────────────────────────┴────────────────────────────────┘
+
+  - Também resumi a 7.2, a 8.3, a 9.6, a 15.1 e as notas de "Rodando o projeto".
+  - Corrigi dois detalhes de formatação: a 9.7 estava sem o - e a 8.3 estava
+    quebrada em duas linhas.
+  - O README ficou cerca de 12% menor. Roteiro, exemplos e respostas curtas não
+    mudaram.
+
+  Duas coisas que deixei como estavam, porque estão na parte de planejamento
+  (fim do README) e não nas respostas:
+  - Na "Descrição do sistema", o agente Estoque ainda não cita o cadastro e a
+    atualização de livros.
+  - Em "ferramentas", o item 4.1 diz que o Estoque atualiza a situação dos
+    pedidos, mas quem faz isso é a Logística.
+
+  Se quiser, corrijo essas duas também.
+
+  Nada foi commitado. O arquivo exportado antigo, de 09/12, continua aparecendo
+  como apagado no git status, como já estava antes desta sessão.
+
+✻ Churned for 6m 14s · done 13:30
+
+※ recap: Estamos preparando o projeto multiagente da livraria para a defesa: comentei todos os códigos (os testes passaram) e resumi as respostas longas do README. Próximo passo: você revisar as mudanças e decidir se eu corrijo os dois detalhes da parte de planejamento. (turn off recaps in /config)
+
+❯ entendido, o estoque é o responsável por manter atualizado o estoque de       
+  livros, atualizar, remover, acrescentar novo livro e o de logística apenas    
+  faz as entregas ou não, e reporta mensagens da situação da entrega.           
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● O Estoque ainda não consegue remover livros do catálogo, e o README lista isso
+  como limitação na 15.1, então vou descrever só o que o sistema já faz e
+  deixar a remoção para você decidir no fim. Ajustando os trechos agora. 
+  · summary
+
+● Update(README.md)
+  ⎿  Added 2 lines, removed 2 lines
+      120  R:
+      121   -3.1 agente atendimento -> realiza o primeiro atendimento do
+           cliente, e conforme o tipo de atendimento se comunica com os d
+           emais agentes (bilateral por mensagens) de acordo com as taref
+           as de cada um;
+      122   -3.2 agente financeiro -> realiza os registros da vendas dos
+           livros;
+      123 - -3.3 agente estoque -> realiza consultas, atualizações de est
+          -oque, seja saída ou entrada de livros, o cadastro de livros no
+          -vos no catálogo e a atualização de preço e estoque (valor exat
+          -o) dos já cadastrados;                                        
+      124 - -3.4 agente logística -> realiza as reservas para entregas do
+          -s livros vendidos, e atualiza as informações da situação dos l
+          -ivros vendidos ou pedidos realizados;                         
+      123 + -3.3 agente estoque -> responsável por manter o estoque de li
+          +vros atualizado: consulta, baixa na venda, entrada e devolução
+          + de livros, cadastro de livro novo e atualização de preço e es
+          +toque;                                                        
+      124 + -3.4 agente logística -> cuida apenas das entregas dos pedido
+          +s (entregue ou não) e reporta ao Atendimento a situação de cad
+          +a entrega;                                                    
+      125 
+      126  4. Como os agentes percebem, decidem e agem?
+      127  R:
+
+● Update(README.md)
+  ⎿  Added 2 lines, removed 2 lines
+      127  R:
+      128   -4.1 os agentes se comunicam por mensagens, tendo como princi
+           pal o **agente atendimento** do sistema;
+      129   -4.2 o "agente financeiro" é acionado apenas para atualizar s
+           eu estado financeiro das vendas realizadas e retornar o seu st
+           atus;
+      130 - -4.3 O "agente de estoque" recebe uma notificação do "agente 
+          -atendimento" para consulta de livros tanto para vendas quanto 
+          -para filtragem, o mesmo deve manter o estoque de livros atuali
+          -zado;                                                         
+      131 - -4.4 o "agente de logística" tem por responsabilidade das ent
+          -regas dos pedidos, e reportar a atualização dos pedidos.      
+      130 + -4.3 o "agente de estoque" recebe do "agente atendimento" as 
+          +tarefas de livros (venda, consulta, entrada, cadastro e atuali
+          +zação) e mantém o estoque atualizado;                         
+      131 + -4.4 o "agente de logística" faz as entregas dos pedidos e re
+          +porta a situação de cada entrega (pendente, em trânsito, entre
+          +gue ou cancelado).                                            
+      132 
+      133  5. Qual é a arquitetura do sistema?
+      134  R: Arquitetura hierárquica (supervisor): o Atendimento central
+           iza e coordena; os demais agentes têm autonomia no seu domínio
+           .
+
+● Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      231 
+      232  1. agente atendimento: sua função será o de realizar as vendas
+            e um primeiro atendimento ao cliente, que será simulado pelo
+           usuário. O agente repassará mensagens e atuações ao demais age
+           ntes conforme o atendimento do cliente, então ele será autorid
+           ade entre níveis;
+      233 
+      234 -2. agente estoque: é responsável pela consulta, baixa e entrad
+          -a de livros; devolve livros de pedidos cancelados;            
+      234 +2. agente estoque: é responsável por manter o estoque de livro
+          +s atualizado: consulta, baixa na venda, entrada de livros, cad
+          +astro de livro novo, atualização de preço e estoque e devoluçã
+          +o dos livros de pedidos cancelados;                           
+      235 
+      236  3. agente financeiro: o agente financeiro terá comunicação dir
+           etamente com o agente atendimento, e será responsável por apen
+           as atualizar os valores das vendas realizadas;
+      237 
+
+● Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      235 
+      236  3. agente financeiro: o agente financeiro terá comunicação dir
+           etamente com o agente atendimento, e será responsável por apen
+           as atualizar os valores das vendas realizadas;
+      237 
+      238 -4. agente logística: o agente tratará das diretivas de entrega
+          -s dos pedidos recebidos pela vendas e atualizará a situação da
+          -s entregas, se realizadas, em trâmite ou pendente, fluxo:  ped
+          -ido cancelado/devolvido e devolve o livro ao estoque.         
+      238 +4. agente logística: trata apenas das entregas: cria o pedido 
+          +de entrega na venda, atualiza a sua situação (pendente, em trâ
+          +nsito, entregue ou cancelado) e reporta essa situação ao Atend
+          +imento; no cancelamento, avisa o Estoque, que devolve os livro
+          +s.                                                            
+      239 
+      240  5. fluxo de venda: Atendimento → Estoque (verifica e dá baixa)
+            → Logística (cria o pedido como "pendente") → Financeiro (reg
+           istra a venda com o nº do pedido) → Atendimento (confirma ao c
+           liente). O pedido é criado antes da venda porque cada venda gu
+           arda o nº do seu pedido (vendas.pedido_id).
+      241 
+
+● Update(README.md)
+  ⎿  Added 4 lines, removed 5 lines
+      246  2. vendas totais para mostrar o valor atualizado das vendas;
+      247   2.1 agente de atendimento/vendas
+      248   2.2 agente financeiro
+      249 -3. CRUD de estoque de acordo com as vendas e entradas de novos
+          - ou mais livros;                                              
+      249 +3. CRUD de livros e estoque: consulta, cadastro de livro novo,
+          + atualização de preço e estoque, baixa, entrada e devolução de
+          + livros;                                                      
+      250   3.1 agente de estoque
+      251 -4. atualizar situação de pedidos, "entregue", "pendente", "can
+          -celado" e "em trânsito";                                      
+      252 - 4.1 agente de estoque                                        
+      253 - 4.2 agente de logística                                      
+      254 - 4.3 consultar pedidos do agente atendimento                  
+      251 +4. situação das entregas dos pedidos: "pendente", "em trânsito
+          +", "entregue" e "cancelado";                                  
+      252 + 4.1 agente de logística (cria, atualiza e consulta os pedidos
+          +)                                                             
+      253 + 4.2 o agente atendimento consulta os pedidos por meio da logí
+          +stica                                                         
+      254 
+      255  **tecnologias do sistema**
+      256 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Atualizei o README para deixar claro o papel de cada agente. Uma coisa não
+  bate com o que você descreveu: o Estoque ainda não consegue remover um livro
+  do catálogo. Por isso não coloquei "remover" no texto; a resposta 15.1
+  continua listando isso como limitação.
+
+  ┌──────────────────┬──────────────────────────────────────────────────────┐
+  │       Onde       │                   O que diz agora                    │
+  ├──────────────────┼──────────────────────────────────────────────────────┤
+  │ 3.3, 4.3 e       │ O Estoque mantém o estoque de livros atualizado:     │
+  │ Descrição (item  │ consulta, baixa na venda, entrada, devolução,        │
+  │ 2)               │ cadastro de livro novo e atualização de preço e      │
+  │                  │ estoque.                                             │
+  ├──────────────────┼──────────────────────────────────────────────────────┤
+  │ 3.4, 4.4 e       │ A Logística cuida só das entregas (entregue ou não)  │
+  │ Descrição (item  │ e informa ao Atendimento a situação de cada uma:     │
+  │ 4)               │ pendente, em trânsito, entregue ou cancelado.        │
+  ├──────────────────┼──────────────────────────────────────────────────────┤
+  │ Ferramentas,     │ O cadastro e a manutenção de livros e estoque ficam  │
+  │ item 3           │ com o agente de estoque, com a lista completa do que │
+  │                  │  ele faz.                                            │
+  ├──────────────────┼──────────────────────────────────────────────────────┤
+  │ Ferramentas,     │ A situação das entregas fica só com a Logística;     │
+  │ item 4           │ antes, o Estoque também aparecia ali. O Atendimento  │
+  │                  │ consulta os pedidos por meio da Logística.           │
+  └──────────────────┴──────────────────────────────────────────────────────┘
+
+  Também corrigi a Descrição, que dizia que a Logística "devolve o livro ao
+  estoque". Na verdade, no cancelamento a Logística avisa o Estoque, e é o
+  Estoque que devolve os livros.
+
+  Se quiser, posso criar a remoção de livros. Ela seguiria o mesmo caminho das
+  outras tarefas: uma tool remover_livro do Estoque e frases como "Remova o
+  livro Senhora do catálogo". Com isso, o README poderia dizer "remover" e a
+  limitação sairia da 15.1. Como as defesas são hoje e no dia 15, também dá para
+  deixar como está e citar a remoção como melhoria futura na apresentação.
+
+  Quer que eu crie a ferramenta de remover livro do catálogo?
+
+✻ Churned for 34s · done 10:01
+
+❯ sim, criar o crud completo de estoque, no caso o que está faltando é remover  
+  livros, e faça as correções das respostas, lembrando de resumir o máximo      
+  possível para não ficar tão longo, ajuste também os comentários nos           
+  códigos/scripts.                                                              
+
+● Vou criar a remoção de livros. Antes, confiro se o Ollama está rodando aqui,
+  porque mudar o prompt exige rodar o teste_llm de novo:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● O Ollama está disponível. Vou começar pelo banco e pelo servidor MCP, já que o
+  Estoque recusa remover livros que estão em pedidos abertos. · summary
+
+● Update(src\banco\repositorio.py)  ⎿  Added 18 lines
+      136              conn.execute("UPDATE livros SET estoque = ? WHERE 
+           titulo = ?", (estoque, titulo))
+      137 
+      138 
+      139 +# Apaga o livro do catálogo (o histórico de vendas fica, pois 
+          +cada venda guarda o título).                                  
+      140 +def remover_livro(titulo: str) -> None:                       
+      141 +    with _conexao() as conn:                                  
+      142 +        conn.execute("DELETE FROM livros WHERE titulo = ?", (t
+          +itulo,))                                                      
+      143 +                                                              
+      144 +                                                              
+      145 +# Nº dos pedidos ainda não entregues nem cancelados que contêm
+          + o livro.                                                     
+      146 +def pedidos_abertos_com_livro(titulo: str) -> list[int]:      
+      147 +    with _conexao() as conn:                                  
+      148 +        linhas = conn.execute(                                
+      149 +            """SELECT p.id FROM pedidos p JOIN vendas v ON v.p
+          +edido_id = p.id                                               
+      150 +               WHERE v.titulo = ? AND p.situacao IN ('pendente
+          +', 'em trânsito')                                             
+      151 +               GROUP BY p.id HAVING SUM(v.quantidade) > 0 ORDE
+          +R BY p.id""",                                                 
+      152 +            (titulo,),                                        
+      153 +        ).fetchall()                                          
+      154 +    return [i for (i,) in linhas]                             
+      155 +                                                              
+      156 +                                                              
+      157  def baixar_estoque(itens: dict[str, int]) -> None:
+      158      """Subtrai as quantidades numa única transação. O CHECK (e
+           stoque >= 0) impede estoque negativo."""
+      159      with _conexao() as conn:
+
+● Update(src\servidor_mcp\servidor.py)
+  ⎿  Added 2 lines, removed 2 lines
+       3  Cada tool tem a tag do agente dono; src/agentes/mcp_cliente.py
+          só deixa cada agente
+       4  chamar as tools da sua tag.
+       5 
+       6 -    estoque    -> consultar_livros, cadastrar_livro, atualizar_
+         -livro, baixar_estoque, devolver_estoque,                       
+       7 -                  repor_estoque                                
+       6 +    estoque    -> consultar_livros, cadastrar_livro, atualizar_
+         +livro, remover_livro, baixar_estoque,                          
+       7 +                  devolver_estoque, repor_estoque              
+       8      logistica  -> criar_pedido, consultar_pedido, listar_pedido
+          s, atualizar_situacao
+       9      financeiro -> registrar_venda, estornar_venda, total_vendas
+      10 
+
+● Update(src\servidor_mcp\servidor.py)
+  ⎿  Added 21 lines
+      145 
+      146 
+      147  @mcp.tool(tags={"estoque"})
+      148 +def remover_livro(titulo: str) -> dict:                       
+      149 +    """Remove um livro do catálogo.                           
+      150 +                                                              
+      151 +    Recusa livro inexistente e livro que está num pedido em ab
+          +erto (pendente ou em trânsito),                               
+      152 +    porque um cancelamento futuro precisaria devolvê-lo ao est
+          +oque.                                                         
+      153 +    """                                                       
+      154 +    chave = _buscar_titulo(titulo)                            
+      155 +    # Veto do Estoque: o livro ainda pode voltar ao estoque po
+          +r um cancelamento.                                            
+      156 +    abertos = repo.pedidos_abertos_com_livro(chave)           
+      157 +    if abertos:                                               
+      158 +        numeros = ", ".join(f"nº {i}" for i in abertos)       
+      159 +        raise ValueError(                                     
+      160 +            f"'{chave}' está em pedido em aberto ({numeros}). 
+          +Remova depois da entrega ou do cancelamento."                 
+      161 +        )                                                     
+      162 +    # Guarda os dados para a resposta e apaga o livro.        
+      163 +    livro = repo.obter_livro(chave)                           
+      164 +    repo.remover_livro(chave)                                 
+      165 +    return {"titulo": chave, **livro}                         
+      166 +                                                              
+      167 +                                                              
+      168 +@mcp.tool(tags={"estoque"})                                   
+      169  def baixar_estoque(itens: dict[str, int]) -> dict[str, int]:
+      170      """Dá baixa nos livros de uma venda. Ou baixa tudo, ou nad
+           a (recusa se faltar estoque).
+      171 
+
+● Update(src\agentes\estoque.py)
+  ⎿  Added 2 lines, removed 1 line
+      1 -"""Agente Estoque (regras, sem LLM): consulta, cadastro de livro
+        - novo, atualização de preço/estoque, baixa, devolução e entrada 
+        -de livros.                                                      
+      1 +"""Agente Estoque (regras, sem LLM): CRUD de livros (consulta, c
+        +adastro, atualização de preço/estoque                           
+      2 +e remoção) e movimentação do estoque (baixa, devolução e entrada
+        + de livros).                                                    
+      3 
+      4  Veta a venda quando falta livro: o fluxo para aqui e Logística/F
+         inanceiro não são acionados.
+      5  """
+
+● Update(src\agentes\estoque.py)
+  ⎿  Added 6 lines
+      53          resposta = ("livro_atualizado", r) if ok else ("recusad
+          o", {"motivo": r})
+      54          return {"mensagens": [mensagem(EU, "atendimento", *resp
+          osta, "atualizar_livro")]}
+      55 
+      56 +    # Remoção de livro do catálogo (o servidor recusa livro em 
+         +pedido em aberto).                                             
+      57 +    if tipo == "remover":                                      
+      58 +        ok, r = await usar_tool(config, EU, "remover_livro", da
+         +dos)                                                           
+      59 +        resposta = ("removido", r) if ok else ("recusado", {"mo
+         +tivo": r})                                                     
+      60 +        return {"mensagens": [mensagem(EU, "atendimento", *resp
+         +osta, "remover_livro")]}                                       
+      61 +                                                               
+      62      if tipo == "devolver_livros":  # cancelamento: Logística ->
+           Estoque -> Financeiro
+      63          ok, r = await usar_tool(config, EU, "devolver_estoque",
+           {"itens": dados["itens"]})
+      64          if not ok:
+
+● Agora o LLM (nova ação remover_livro) e o Atendimento:
+
+● Update(src\agentes\llm.py)
+  ⎿  Added 1 line
+      22          "consultar_livro",
+      23          "cadastrar_livro",
+      24          "atualizar_livro",
+      25 +        "remover_livro",                                       
+      26          "consultar_pedido",
+      27          "atualizar_pedido",
+      28          "cancelar_pedido",
+
+● Update(src\agentes\llm.py)
+  ⎿  Added 1 line
+      45  - consultar_livro: perguntar preço/estoque de um livro (itens c
+          om o título) ou ver o catálogo (itens vazio).
+      46  - cadastrar_livro: incluir no catálogo um livro NOVO (itens com
+           título e quantidade inicial; preco em reais).
+      47  - atualizar_livro: mudar o preço e/ou corrigir a quantidade exa
+          ta em estoque de um livro JÁ cadastrado (itens com o título; pr
+          eco e/ou estoque).
+      48 +- remover_livro: tirar um livro do catálogo (itens com o título
+         +).                                                             
+      49  - consultar_pedido: situação de um pedido (pedido_id).
+      50  - atualizar_pedido: mudar a situação de um pedido para "em trân
+          sito" ou "entregue" (pedido_id, situacao).
+      51  - cancelar_pedido: cancelar um pedido (pedido_id).
+
+● Update(src\agentes\llm.py)
+  ⎿  Added 1 line
+      68  "cadastre o livro O Primo Basílio, preço R$ 45,90, 6 unidades"
+          -> {"acao":"cadastrar_livro","itens":[{"titulo":"O Primo Basíli
+          o","quantidade":6}],"preco":45.90}
+      69  "atualize o preço de dom casmurro para 42,00" -> {"acao":"atual
+          izar_livro","itens":[{"titulo":"dom casmurro","quantidade":1}],
+          "preco":42.00}
+      70  "corrija o estoque de iracema para 7 unidades" -> {"acao":"atua
+          lizar_livro","itens":[{"titulo":"iracema","quantidade":1}],"est
+          oque":7}
+      71 +"remova o livro senhora do catálogo" -> {"acao":"remover_livro"
+         +,"itens":[{"titulo":"senhora","quantidade":1}]}                
+      72  "quanto já vendemos?" -> {"acao":"total_vendas"}"""
+      73 
+      74 
+
+● Update(src\agentes\atendimento.py)
+  ⎿  Added 1 line, removed 1 line
+      21  # Texto de ajuda, usado quando o pedido não é entendido ou não 
+          é da livraria.
+      22  AJUDA = (
+      23      "Posso ajudar com: compras de livros, preço e estoque, situ
+          ação de pedidos, "
+      24 -    "cancelamentos, cadastro de livro novo, atualização de preç
+         -o/estoque, entrada de livros no estoque e o total de vendas. " 
+      24 +    "cancelamentos, cadastro, atualização e remoção de livros, 
+         +entrada de livros no estoque e o total de vendas. "            
+      25      "Ex.: \"Quero 2 Dom Casmurro\" ou \"Como está o pedido 1?\"
+          "
+      26  )
+      27 
+
+● Update(src\agentes\atendimento.py)
+  ⎿  Added 1 line, removed 1 line
+      64 
+      65 
+      66  # Ações que a regra pode trocar por "atualizar_pedido" quando o
+           texto fala de um pedido.
+      67 -ACOES_CORRIGIVEIS = {"comprar", "consultar_livro", "repor_estoq
+         -ue", "cadastrar_livro", "atualizar_livro", "consultar_pedido"} 
+      67 +ACOES_CORRIGIVEIS = {"comprar", "consultar_livro", "repor_estoq
+         +ue", "cadastrar_livro", "atualizar_livro", "remover_livro", "co
+         +nsultar_pedido"}                                               
+      68  # "pedido 1", "pedido nº 1", "pedido n. 1" -> captura o número.
+      69  NUMERO_PEDIDO = re.compile(r"\bpedido\s*(?:n[º°o.]?\s*)?(\d+)")
+      70  # Sinais de pergunta: "?" ou palavras interrogativas (perguntas
+           só consultam, não alteram).
+
+● Update(src\agentes\atendimento.py)
+  ⎿  Added 2 lines
+      148          return "Qual é o número do pedido?"
+      149      if acao in {"comprar", "repor_estoque"} and not itens:
+      150          return "Quais livros e quantas unidades?"
+      151 +    if acao == "remover_livro" and not itens:                 
+      152 +        return "Qual livro deve ser removido do catálogo?"    
+      153      if acao == "cadastrar_livro" and (not itens or intencao.pr
+           eco is None):
+      154          return "Para cadastrar um livro novo, informe título, 
+           preço e quantidade. Ex.: \"Cadastre o livro O Primo Basílio, p
+           reço R$ 45,90, 6 unidades\""
+      155 
+
+● Update(src\agentes\atendimento.py)
+  ⎿  Added 1 line, removed 1 line
+      153      if acao == "cadastrar_livro" and (not itens or intencao.pr
+           eco is None):
+      154          return "Para cadastrar um livro novo, informe título, 
+           preço e quantidade. Ex.: \"Cadastre o livro O Primo Basílio, p
+           reço R$ 45,90, 6 unidades\""
+      155 
+      156 -    # Tarefas do Estoque: venda (1º passo), consulta, cadastro
+          -, atualização e entrada de livros.                            
+      156 +    # Tarefas do Estoque: venda (1º passo), consulta, cadastro
+          +, atualização, remoção e entrada de livros.                   
+      157      if acao == "comprar":
+      158          return "estoque", "venda", {"itens": itens}
+      159      if acao == "consultar_livro":
+
+● Update(src\agentes\atendimento.py)
+  ⎿  Added 2 lines
+      167          return "estoque", "atualizar_livro", {
+      168              "titulo": intencao.itens[0].titulo, "preco_unitari
+           o": intencao.preco, "estoque": intencao.estoque,
+      169          }
+      170 +    if acao == "remover_livro":                               
+      171 +        return "estoque", "remover", {"titulo": intencao.itens
+          +[0].titulo}                                                   
+      172      if acao == "repor_estoque":
+      173          item = intencao.itens[0]
+      174          return "estoque", "repor", {"titulo": item.titulo, "qu
+           antidade": item.quantidade}
+
+● Update(src\agentes\atendimento.py)
+  ⎿  Added 5 lines
+      225              mudancas.append(f"estoque {antes['estoque']} → **{
+           depois['estoque']}**")
+      226          detalhe = "; ".join(mudancas) or "nenhum dado mudou (o
+           s valores já eram esses)"
+      227          return f"{_titulo(d['titulo'])} atualizado: {detalhe}.
+           "
+      228 +    if tipo == "removido":                                    
+      229 +        return (                                              
+      230 +            f"Livro removido do catálogo: {_titulo(d['titulo']
+          +)} "                                                          
+      231 +            f"({_reais(d['preco_unitario'])}, {d['estoque']} e
+          +m estoque)."                                                  
+      232 +        )                                                     
+      233      if tipo == "reposto":
+      234          (titulo, livro), = d["livros"].items()
+      235          return f"Entrada registrada: {_titulo(titulo)} agora t
+           em {livro['estoque']} unidades."
+
+● Agora os testes. No teste_fluxos, entram 4 cenários: livro em pedido aberto
+  recusado, remoção concluída, livro inexistente e remoção sem título.
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 5 lines
+      35      "atualizar sem dados": Intencao(acao="atualizar_livro", ite
+          ns=[Item(titulo="Iracema")]),
+      36      "atualizar inexistente": Intencao(acao="atualizar_livro", i
+          tens=[Item(titulo="dom quixote")], preco=59.90),
+      37      "cancelar 3": Intencao(acao="cancelar_pedido", pedido_id=3)
+          ,
+      38 +    "comprar iracema": Intencao(acao="comprar", itens=[Item(tit
+         +ulo="iracema", quantidade=1)]),                                
+      39 +    "remover iracema": Intencao(acao="remover_livro", itens=[It
+         +em(titulo="Iracema")]),                                        
+      40 +    "remover senhora": Intencao(acao="remover_livro", itens=[It
+         +em(titulo="Senhora")]),                                        
+      41 +    "remover inexistente": Intencao(acao="remover_livro", itens
+         +=[Item(titulo="dom quixote")]),                                
+      42 +    "remover sem título": Intencao(acao="remover_livro"),      
+      43      "total": Intencao(acao="total_vendas"),
+      44      "sem numero": Intencao(acao="cancelar_pedido"),
+      45  }
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 13 lines
+      156              raise AssertionError("deveria recusar estoque nega
+           tivo")
+      157          except ToolError as erro:
+      158              print("\n### estoque negativo recusado ->", erro)
+      159 +                                                              
+      160 +        # Remoção de livro: recusada se o livro está em pedido
+          + em aberto; senão, sai do catálogo.                           
+      161 +        e = await rodar(mcp, "comprar iracema")  # pedido nº 4
+          +, pendente                                                    
+      162 +        e = await rodar(mcp, "remover iracema")               
+      163 +        assert "pedido em aberto (nº 4)" in e["resposta"] and 
+          +repo.obter_livro("iracema") is not None                       
+      164 +        e = await rodar(mcp, "remover senhora")               
+      165 +        assert caminho(e) == "cliente → atendimento → estoque 
+          +→ atendimento → cliente"                                      
+      166 +        assert "Livro removido" in e["resposta"] and repo.obte
+          +r_livro("senhora") is None                                    
+      167 +        e = await rodar(mcp, "remover inexistente")           
+      168 +        assert "não encontrado" in e["resposta"]              
+      169 +        e = await rodar(mcp, "remover sem título")  # o Atendi
+          +mento pergunta antes de acionar o Estoque                     
+      170 +        assert caminho(e) == "cliente → atendimento → cliente"
+      171 +        e = await rodar(mcp, "cancelar 3")  # pedido com livro
+          + removido continua consultável                                
+      172          # Total de vendas e pedido sem número (o Atendimento p
+           ergunta, sem acionar agentes).
+      173          await rodar(mcp, "total")
+      174          e = await rodar(mcp, "sem numero")
+
+● A última linha que escrevi não testa nada de útil. Troco por um teste melhor:
+  depois de cancelar o pedido 4, a remoção do Iracema passa a ser aceita.
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 3 lines, removed 1 line
+      168          assert "não encontrado" in e["resposta"]
+      169          e = await rodar(mcp, "remover sem título")  # o Atendi
+           mento pergunta antes de acionar o Estoque
+      170          assert caminho(e) == "cliente → atendimento → cliente"
+      171 -        e = await rodar(mcp, "cancelar 3")  # pedido com livro
+          - removido continua consultável                                
+      171 +        e = await rodar(mcp, "cancelar 4")  # pedido cancelado
+          +: o Iracema volta ao estoque...                               
+      172 +        e = await rodar(mcp, "remover iracema")  # ...e agora 
+          +pode ser removido                                             
+      173 +        assert "Livro removido" in e["resposta"] and repo.obte
+          +r_livro("iracema") is None                                    
+      174          # Total de vendas e pedido sem número (o Atendimento p
+           ergunta, sem acionar agentes).
+      175          await rodar(mcp, "total")
+      176          e = await rodar(mcp, "sem numero")
+
+● Update(tests\teste_fluxos.py)
+  ⎿  Added 2 lines, removed 1 line
+      35      "atualizar sem dados": Intencao(acao="atualizar_livro", ite
+          ns=[Item(titulo="Iracema")]),
+      36      "atualizar inexistente": Intencao(acao="atualizar_livro", i
+          tens=[Item(titulo="dom quixote")], preco=59.90),
+      37      "cancelar 3": Intencao(acao="cancelar_pedido", pedido_id=3)
+          ,
+      38 -    "comprar iracema": Intencao(acao="comprar", itens=[Item(tit
+         -ulo="iracema", quantidade=1)]),                                
+      38 +    "cancelar 4": Intencao(acao="cancelar_pedido", pedido_id=4)
+         +,                                                              
+      39 +    "comprar iracema":Intencao(acao="comprar", itens=[Item(titu
+         +lo="iracema", quantidade=1)]),                                 
+      40      "remover iracema": Intencao(acao="remover_livro", itens=[It
+          em(titulo="Iracema")]),
+      41      "remover senhora": Intencao(acao="remover_livro", itens=[It
+          em(titulo="Senhora")]),
+      42      "remover inexistente": Intencao(acao="remover_livro", itens
+          =[Item(titulo="dom quixote")]),
+
+● Update(tests\teste_llm.py)
+  ⎿  Added 4 lines
+      53      ("corrija o estoque de Iracema para 7 unidades", "atualizar
+          _livro", {"preco": None, "estoque": 7}),
+      54      ("o estoque de Senhora é 3", "atualizar_livro", {"preco": N
+          one, "estoque": 3}),
+      55      ("altere o livro Iracema: preço R$ 23,00 e estoque 5", "atu
+          alizar_livro", {"preco": 23.00, "estoque": 5}),
+      56 +    # remoção de livro do catálogo                             
+      57 +    ("Remova o livro Senhora do catálogo", "remover_livro", Non
+         +e),                                                            
+      58 +    ("tire Macunaíma do catálogo", "remover_livro", None),     
+      59 +    ("exclua o livro O Quinze", "remover_livro", None),        
+      60      # outros
+      61      ("Qual o total de vendas?", "total_vendas", None),
+      62      ("Bom dia, tudo bem?", "outro", None),
+  Ran 1 shell command (ctrl+o to expand)
+
+● O teste_fluxos passou com todos os cenários de remoção. Agora rodo o teste_llm
+  com as 38 frases; em CPU leva alguns minutos:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Enquanto o teste roda, reescrevo as respostas do README:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Agora os exemplos, o roteiro e a descrição:
+
+● Update(README.md)
+  ⎿  Added 1 line
+      51  - Entrada de livro já cadastrado: `Chegaram 10 unidades de Saga
+          rana`
+      52  - Livro novo no catálogo: `Cadastre o livro O Primo Basílio, pr
+          eço R$ 45,90, 6 unidades` · `Novo livro: Dom Quixote, R$ 59,90,
+           3 exemplares`
+      53  - Atualizar livro já cadastrado (preço e/ou estoque exato): `At
+          ualize o preço do livro O Alienista para R$ 25,00` · `Corrija o
+           estoque de Iracema para 7 unidades` · `Altere o livro Iracema:
+           preço R$ 23,00 e estoque 5`
+      54 +- Remover livro do catálogo: `Remova o livro Senhora do catálog
+         +o` · `Tire Macunaíma do catálogo`                              
+      55  - `Qual o total de vendas?`
+      56 
+      57  *Roteiro de teste: situações do pedido (a caminho, entregue, ca
+          ncelado)*
+
+● Update(README.md)
+  ⎿  Added 3 lines
+      82  | 13 | `Atualize o preço do livro O Primo Basílio para R$ 50,00
+          ` | O primo basílio atualizado: preço R$ 45,90 → **R$ 50,00** |
+           Atualização de preço pelo Estoque |
+      83  | 14 | `Cancele o pedido 3` | Pedido nº 3 cancelado… e R$ 91,80
+           estornados | O estorno usa o valor da venda, não o preço novo
+          |
+      84  | 15 | `Corrija o estoque de Iracema para 7 unidades` | Iracema
+           atualizado: estoque 9 → **7** | Correção de estoque: valor exa
+          to (não soma, ao contrário de "Chegaram…") |
+      85 +| 16 | `Quero 1 Vidas Secas` | Venda concluída! Pedido nº 4 … R
+         +$ 35,00 | Pedido em aberto para o próximo passo |              
+      86 +| 17 | `Remova o livro Vidas Secas` | Não foi possível: 'vidas 
+         +secas' está em pedido em aberto (nº 4)… | **Veto** do Estoque: 
+         +livro ainda pode voltar por cancelamento |                     
+      87 +| 18 | `Remova o livro Senhora do catálogo` | Livro removido do
+         + catálogo: Senhora (R$ 27,50, 7 em estoque) | Remoção de livro 
+         +pelo Estoque |                                                 
+      88 
+      89  Onde conferir:
+      90  - abaixo de cada resposta, o expander **"Mensagens entre agente
+          s"** mostra o caminho das mensagens (ex.: no passo 3, `cliente
+          → atendimento → logistica → atendimento → cliente`; no passo 9,
+           a Logística passa para o Estoque, que passa para o Financeiro)
+          ;
+
+● Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      89  Onde conferir:
+      90  - abaixo de cada resposta, o expander **"Mensagens entre agente
+          s"** mostra o caminho das mensagens (ex.: no passo 3, `cliente
+          → atendimento → logistica → atendimento → cliente`; no passo 9,
+           a Logística passa para o Estoque, que passa para o Financeiro)
+          ;
+      91  - no painel da direita: a aba **Pedidos** mostra a situação mud
+          ando, a aba **Estoque** mostra o Iracema voltando para 9 depois
+           do passo 9 e O primo basílio aparecendo no passo 10 (6 unidade
+          s, depois 4 no passo 12) e a aba **Financeiro** mostra "Estorna
+          do R$ 22,00".
+      92 -- os livros cadastrados somem ao clicar em **Nova sessão**, por
+         -que o banco volta ao catálogo original.                        
+      92 +- os livros cadastrados somem e os removidos voltam ao clicar e
+         +m **Nova sessão**, porque o banco volta ao catálogo original.  
+      93 
+      94  Nos passos 3, 5, 8 e 9 é possível trocar por outras variações (
+          "O pedido 1 saiu para entrega", "O pedido 1 chegou ao cliente",
+           "Não quero mais o pedido 2"); o resultado deve ser o mesmo.
+      95 
+
+● Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      235 
+      236  1. agente atendimento: sua função será o de realizar as vendas
+            e um primeiro atendimento ao cliente, que será simulado pelo
+           usuário. O agente repassará mensagens e atuações ao demais age
+           ntes conforme o atendimento do cliente, então ele será autorid
+           ade entre níveis;
+      237 
+      238 -2. agente estoque: é responsável por manter o estoque de livro
+          -s atualizado: consulta, baixa na venda, entrada de livros, cad
+          -astro de livro novo, atualização de preço e estoque e devoluçã
+          -o dos livros de pedidos cancelados;                           
+      238 +2. agente estoque: é responsável por manter o estoque de livro
+          +s atualizado: CRUD de livros (consulta, cadastro, atualização 
+          +de preço e estoque e remoção), baixa na venda, entrada de livr
+          +os e devolução dos livros de pedidos cancelados;              
+      239 
+      240  3. agente financeiro: o agente financeiro terá comunicação dir
+           etamente com o agente atendimento, e será responsável por apen
+           as atualizar os valores das vendas realizadas;
+      241 
+
+● Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      250  2. vendas totais para mostrar o valor atualizado das vendas;
+      251   2.1 agente de atendimento/vendas
+      252   2.2 agente financeiro
+      253 -3. CRUD de livros e estoque: consulta, cadastro de livro novo,
+          - atualização de preço e estoque, baixa, entrada e devolução de
+          - livros;                                                      
+      253 +3. CRUD de livros e estoque: consulta, cadastro de livro novo,
+          + atualização de preço e estoque, remoção, baixa, entrada e dev
+          +olução de livros;                                             
+      254   3.1 agente de estoque
+      255  4. situação das entregas dos pedidos: "pendente", "em trânsito
+           ", "entregue" e "cancelado";
+      256   4.1 agente de logística (cria, atualiza e consulta os pedidos
+           )
+
+● Ainda falta o resultado do teste_llm para fechar as respostas 13.2 e 14.1.
+  Depois disso, vou rodar os 18 passos do roteiro de ponta a ponta com o LLM. 
+  · summary
+
+  Ran 1 shell command, wrote 1 memory (ctrl+o to expand)
+
+● Aguardando o teste_llm terminar. Em CPU são cerca de 38 frases × 3 s, mais o
+  tempo de carregar o modelo.
+
+✻ Crunched for 2m 25s · done 10:04
+
+※ recap: Estamos completando o CRUD do Estoque com a remoção de livros e resumindo o README; o código e o teste_fluxos já estão prontos e passando. Próximo passo: ver o resultado do teste_llm, que ainda está rodando, e depois rodar o roteiro de 18 passos. (turn off recaps in /config)
+
+● Background command "cd
+  "C:/Users/Alessandro/Documents/programacao/multiagente_livraria" &&
+  PYTHONIOENCODING=utf-8 .venv/Scripts/python -m tests.teste_fluxos 2>&1 | grep
+  -A2 "### remover iracema" | head -3; PYTHONIOENCODING=utf-8
+  .venv/Scripts/python -m tests.teste_llm > "C:/Users/Alessandro/AppData/Local/T
+  emp/claude/s/669834344996/scratchpad/llm.txt" 2>&1" completed (exit code 0)
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● O teste_llm acertou 38/38, sem regressão nas frases antigas. Em CPU, a 1ª
+  chamada levou 61 s e as demais cerca de 4,5 s cada. Agora rodo o roteiro
+  completo com o LLM:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Os 18 passos deram exatamente a resposta esperada. Agora coloco as respostas
+  novas no README:
+
+● Bash(cd "C:/Users/Alessandro/Documents/programacao/multiagente_livraria" &&
+      .venv/Scripts/python -
+      "C:/Users/Alessandro/AppData/Local/Temp/claude/s/669834344996/scra…)
+  ⎿  README.md: Unicode text, UTF-8 text, with CRLF line terminators
+     0
+      README.md | 135 +++++++++++++++++++++++++++--------------------------
+     … +21 lines (ctrl+o to expand)
+  ⎿  Updated README.md +43 -63
+      38  | Teste de interpretação do LLM (acertos e tempo) | `python -m
+          tests.teste_llm` |
+      39 
+      40  - O banco (`dados/livraria.db`) volta aos dados originais ao in
+          iciar o app e no botão **Nova sessão**. Erros das tools MCP fic
+          am em `dados/servidor_mcp.log`.
+      41 -- A 1ª resposta é mais lenta (o Ollama carrega o modelo): ~45 s
+         - em CPU, ~3 s com GPU. Depois: poucos segundos em CPU, < 1 s co
+         -m GPU.                                                         
+      41 +- A 1ª resposta é mais lenta (o Ollama carrega o modelo): ~1 mi
+         +n em CPU, ~3 s com GPU. Depois: poucos segundos em CPU, < 1 s c
+         +om GPU.                                                        
+      42  - **Simular falha** (barra lateral) faz a Logística ou o Financ
+          eiro falhar numa venda, para demonstrar a compensação (saga).
+      43 
+      44  *Exemplos de pedidos no chat*
+     ...
+      115  #Algumas perguntas para ajudar a guiar o projeto e treinar par
+           a a defesa:#
+      116 
+      117  1. Qual problema o sistema resolve?
+      118 -R: Livraria - vendas, consultas, entregas.                    
+      118 +R: Atendimento de uma livraria: vendas, consultas, estoque e e
+          +ntregas.                                                      
+      119 
+      120  2. Por que ele é considerado um sistema multiagente?
+      121 -R: Ele possui 4 agentes base com responsabilidades definidas. 
+      121 +R: Tem 4 agentes com responsabilidades próprias que cooperam t
+          +rocando mensagens.                                            
+      122 
+      123  3. Quem são os agentes e quais são seus objetivos?
+      124 -R:                                                            
+      125 - -3.1 agente atendimento -> realiza o primeiro atendimento do 
+          -cliente, e conforme o tipo de atendimento se comunica com os d
+          -emais agentes (bilateral por mensagens) de acordo com as taref
+          -as de cada um;                                                
+      126 - -3.2 agente financeiro -> realiza os registros da vendas dos 
+          -livros;                                                       
+      127 - -3.3 agente estoque -> responsável por manter o estoque de li
+          -vros atualizado: consulta, baixa na venda, entrada e devolução
+          - de livros, cadastro de livro novo e atualização de preço e es
+          -toque;                                                        
+      128 - -3.4 agente logística -> cuida apenas das entregas dos pedido
+          -s (entregue ou não) e reporta ao Atendimento a situação de cad
+          -a entrega;                                                    
+      124 +R:                                                            
+      125 + -3.1 Atendimento -> recebe o cliente, entende o pedido (LLM) 
+          +e aciona o agente responsável;                                
+      126 + -3.2 Estoque -> mantém o estoque atualizado: CRUD de livros (
+          +consultar, cadastrar, atualizar e remover) e baixa, entrada e 
+          +devolução de livros;                                          
+      127 + -3.3 Logística -> faz as entregas dos pedidos e reporta a sit
+          +uação de cada entrega;                                        
+      128 + -3.4 Financeiro -> registra vendas e estornos e informa o tot
+          +al vendido.                                                   
+      129 
+      130  4. Como os agentes percebem, decidem e agem?
+      131 -R:                                                            
+      132 - -4.1 os agentes se comunicam por mensagens, tendo como princi
+          -pal o **agente atendimento** do sistema;                      
+      133 - -4.2 o "agente financeiro" é acionado apenas para atualizar s
+          -eu estado financeiro das vendas realizadas e retornar o seu st
+          -atus;                                                         
+      134 - -4.3 o "agente de estoque" recebe do "agente atendimento" as 
+          -tarefas de livros (venda, consulta, entrada, cadastro e atuali
+          -zação) e mantém o estoque atualizado;                         
+      135 - -4.4 o "agente de logística" faz as entregas dos pedidos e re
+          -porta a situação de cada entrega (pendente, em trânsito, entre
+          -gue ou cancelado).                                            
+      131 +R: Percebem a mensagem recebida, decidem pelas regras do seu d
+          +omínio (o Atendimento usa o LLM) e agem chamando as suas tools
+          + no servidor MCP; depois respondem com uma nova mensagem.     
+      132 
+      133  5. Qual é a arquitetura do sistema?
+      138 -R: Arquitetura hierárquica (supervisor): o Atendimento central
+          -iza e coordena; os demais agentes têm autonomia no seu domínio
+          -.                                                             
+     … +112 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● O Estoque agora tem o CRUD completo: consultar, cadastrar, atualizar e remover
+  livros. Os dois testes automáticos passaram: o teste_fluxos inteiro e o
+  teste_llm com 38/38 frases certas. Também rodei os 18 passos do roteiro com o
+  LLM real, do mesmo jeito que o Streamlit faz, e todos deram a resposta
+  esperada.
+
+  Como funciona a remoção
+  - Frases que funcionam: Remova o livro Senhora do catálogo, Tire Macunaíma do 
+    catálogo, Exclua o livro O Quinze.
+  - O Estoque recusa remover um livro que está num pedido pendente ou em
+    trânsito. Sem isso, cancelar depois esse pedido falharia, porque não haveria
+    onde devolver o livro. Depois que o pedido é entregue ou cancelado, a
+    remoção é aceita.
+  - Se o título estiver errado, o Estoque sugere um parecido. Se faltar o
+    título, o Atendimento pergunta antes de acionar o Estoque.
+  - As vendas já feitas daquele livro continuam no histórico.
+  - O Nova sessão traz de volta os livros removidos.
+
+  O que mudou no código (com comentários)
+  - servidor.py e repositorio.py: a nova tool remover_livro, que é a 14ª e só o
+    Estoque pode usar.
+  - estoque.py: a tarefa de remover.
+  - llm.py: a nova ação, com um exemplo no prompt.
+  - atendimento.py: envia a tarefa ao Estoque e monta a resposta ao cliente.
+  - teste_fluxos: 5 cenários novos.
+  - teste_llm: 3 frases novas.
+
+  README
+  - As respostas de 1 a 15 foram reescritas no formato mais curto possível: a
+    maioria tem uma ou duas linhas, e o bloco inteiro ficou com 77 linhas a
+    menos.
+  - Os papéis ficaram como você definiu:
+    - Estoque: CRUD de livros e do estoque.
+    - Logística: só as entregas, informando a situação de cada uma.
+  - Saíram da 15 a limitação e a melhoria sobre remover livros. A 12.4 agora diz
+    14 tools.
+  - Entraram os exemplos de remoção e os passos 16 a 18 no roteiro:
+    - 16: uma venda que deixa um pedido em aberto;
+    - 17: a remoção recusada por causa desse pedido;
+    - 18: uma remoção aceita.
+  - A 14.1 traz o resultado de hoje neste PC, só com CPU: 38/38 frases, cerca de
+    4,5 s por pedido, e a 1ª chamada levou cerca de 1 min para carregar o
+    modelo. O valor de 0,5 s com GPU é do notebook do curso, medido ontem com 35
+    frases. Não rodei as 38 frases lá.
+
+  Nada foi commitado.
+
+✻ Cooked for 2m 10s · done 10:10
+
+※ recap: Estamos preparando o projeto multiagente da livraria para a defesa: o Estoque já remove livros, o README foi resumido e os códigos foram comentados, com todos os testes passando. Próximo passo: você revisar as alterações e fazer o commit. (turn off recaps in /config)
+
+❯ atualize agora o arquivo de "RESUMO_SESSAO.md" para continuar o projeto, caso 
+  necessário em sala de aula do que foi feito e finalizado até agora, após      
+  isso vou gerar um novo arquivo de exportação da conversa.                     
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● Write(RESUMO_SESSAO.md)
+  ⎿  Added 52 lines, removed 51 lines
+       1 -# Resumo da sessão de 09/12/2026 (para continuar no notebook do
+         - curso)                                                        
+       1 +# Resumo do projeto até 11/12/2026 (para continuar em sala de a
+         +ula)                                                           
+       2 
+       3 -## O que foi feito                                             
+       4 -1. **Estrutura `src/` criada e funcionando** (o `README.md` con
+         -tinua sendo a fonte de verdade do projeto):                    
+       5 -   ```                                                         
+       6 -   src/                                                        
+       7 -     config.py                 # lê o .env (modelo, num_ctx, ba
+         -nco)                                                           
+       8 -     banco/repositorio.py      # SQLite em dados/livraria.db: l
+         -ivros, pedidos, vendas                                         
+       9 -     servidor_mcp/servidor.py  # FastMCP: 11 tools, cada uma co
+         -m a tag do agente dono                                         
+      10 -     agentes/                                                  
+      11 -       estado.py               # estado compartilhado + mensage
+         -m (de, para, tipo, conteudo)                                   
+      12 -       mcp_cliente.py          # 1 conexão MCP; cada agente só 
+         -chama as tools da sua tag                                      
+      13 -       base.py                 # usar_tool: erros viram mensage
+         -ns (isolamento de falhas)                                      
+      14 -       atendimento.py          # supervisor; único com LLM; coo
+         -rdena a compensação (saga)                                     
+      15 -       llm.py                  # Ollama + Pydantic (Intencao) +
+         - exemplos no prompt                                            
+      16 -       estoque.py, logistica.py, financeiro.py   # agentes de r
+         -egras, sem LLM                                                 
+      17 -     grafo.py                  # StateGraph: o "para" da última
+         - mensagem decide o próximo nó                                  
+      18 -     ui/app.py                 # Streamlit: chat, trace das men
+         -sagens, painel lateral                                         
+      19 -     cli.py                    # conversa pelo terminal        
+      20 -   tests/teste_fluxos.py       # fluxos sem LLM (confere o banc
+         -o a cada passo)                                                
+      21 -   tests/teste_llm.py          # 23 frases: interpretação + tem
+         -po                                                             
+      22 -   ```                                                         
+      23 -2. **Decisão:** a venda segue **Atendimento → Estoque → Logísti
+         -ca → Financeiro → Atendimento**, porque o pedido precisa existi
+         -r antes da venda (vendas.pedido_id). O README já está ajustado 
+         -(6.4 e "fluxo de venda").                                      
+      24 -3. **Cancelamento:** Atendimento → Logística (cancela) → Estoqu
+         -e (devolve) → Financeiro (estorna) → Atendimento.              
+      25 -4. **Compensação (saga):** se a Logística ou o Financeiro falha
+         -r no meio da venda, o Atendimento desfaz os passos em ordem inv
+         -ersa. Para demonstrar, use **"Simular falha"** na barra lateral
+         -.                                                              
+      26 -5. **Variações de frase:** o LLM errava 3 de 14 frases sobre a 
+         -situação de entrega. Corrigido com mais exemplos no prompt, uma
+         - regra por palavras-chave (`_conferir_situacao` em `atendimento
+         -.py`) e a busca de título ignorando o artigo ("alienista" = "o 
+         -alienista").                                                   
+      27 -6. **Ctrl+C no Streamlit:** no Windows, o Streamlit 1.66 às vez
+         -es fica parado em "Stopping..." e não encerra (acontece até com
+         - um app de uma linha). Duas correções em `src/ui/app.py`:      
+      28 -   - `_vigiar_encerramento`: percebe o desligamento, fecha a co
+         -nexão MCP, restaura o banco e encerra (mostra "Livraria encerra
+         -da (banco restaurado).");                                      
+      29 -   - `_silenciar_erro_conexao_windows`: esconde o `ConnectionRe
+         -setError [WinError 10054]`, que aparece quando o navegador fech
+         -a ou recarrega a página (inofensivo).                          
+      30 -   Se ainda travar, feche o terminal pela lixeira do VS Code.  
+      31 -7. **README:** preenchidas as instruções de instalação e execuç
+         -ão, o roteiro de teste das situações do pedido e as respostas 1
+         -2 a 15.                                                        
+       3 +O `README.md` é a fonte de verdade do projeto (instalação, rote
+         +iro de teste e respostas da defesa).                           
+       4 
+      33 -## Resultados dos testes (no PC de casa, CPU)                  
+      34 -- `teste_fluxos`: todos passaram.                              
+      35 -- `teste_llm` com **llama3.2:3b** (padrão): 23/23, média de cer
+         -ca de 3 s por pedido (a 1ª chamada leva cerca de 45 s para carr
+         -egar o modelo).                                                
+      36 -- **qwen3.5:2b**: 10/11 no teste inicial, cerca de 17 s por ped
+         -ido. Por isso o padrão é o llama.                              
+      37 -- Interface Streamlit testada: venda, consulta, mudança de situ
+         -ação e cancelamento OK.                                        
+       5 +## Situação atual: projeto completo                            
+       6 +- 4 agentes num grafo LangGraph: **Atendimento** (supervisor, ú
+         +nico com LLM), **Estoque**, **Logística** e **Financeiro** (reg
+         +ras).                                                          
+       7 +- Servidor MCP com **14 tools**; cada agente só chama as tools 
+         +da sua tag.                                                    
+       8 +- Interface Streamlit (chat + trace das mensagens + painel) e c
+         +onversa pelo terminal (`python -m src.cli`).                   
+       9 +- Todos os arquivos de código estão comentados, trecho a trecho
+         +, em português.                                                
+      10 
+      39 -## Preparar o notebook do curso                                
+      40 -Siga **"Rodando o Projeto"** no início do `README.md`. Resumo: 
+      11 +### Papel de cada agente                                       
+      12 +| Agente | Responsabilidade | Tools |                          
+      13 +|---|---|---|                                                  
+      14 +| Atendimento | Entende o pedido (LLM + regras de conferência),
+         + aciona o agente certo, responde ao cliente e coordena a compen
+         +sação (saga) | — |                                             
+      15 +| Estoque | CRUD de livros e estoque: consultar, cadastrar, atu
+         +alizar (preço/estoque exato), **remover**, baixa, entrada e dev
+         +olução | 7 |                                                   
+      16 +| Logística | Só as entregas: cria o pedido e reporta a situaçã
+         +o (pendente → em trânsito → entregue; cancelado só antes de ent
+         +regue) | 4 |                                                   
+      17 +| Financeiro | Registra vendas e estornos e informa o total | 3
+         + |                                                             
+      18 +                                                               
+      19 +### Fluxos                                                     
+      20 +- Venda: Atendimento → Estoque (baixa) → Logística (cria o pedi
+         +do) → Financeiro (registra) → Atendimento.                     
+      21 +- Cancelamento: Atendimento → Logística (cancela) → Estoque (de
+         +volve) → Financeiro (estorna) → Atendimento.                   
+      22 +- Falha no meio da venda: o Atendimento desfaz os passos em ord
+         +em inversa (botão **Simular falha** na barra lateral).         
+      23 +                                                               
+      24 +## O que foi feito em cada sessão                              
+      25 +- **08 e 09/12 (PC de casa):** estrutura `src/`, agentes, servi
+         +dor MCP, grafo, interface, testes, compensação (saga) e correçã
+         +o do Ctrl+C do Streamlit no Windows.                           
+      26 +- **10/12 (notebook do curso):**                               
+      27 +  - testes rodados no notebook;                                
+      28 +  - novas tools `cadastrar_livro` e `atualizar_livro`;         
+      29 +  - regras que conferem o LLM no preço ("R$ 45,90") e no estoqu
+         +e exato;                                                       
+      30 +  - roteiro do README ampliado até o passo 15.                 
+      31 +- **11/12 (PC de casa):**                                      
+      32 +  - comentários em todos os códigos (só comentários: a lógica n
+         +ão mudou);                                                     
+      33 +  - nova tool `remover_livro`, completando o CRUD do Estoque. E
+         +la **recusa** remover um livro que está num pedido pendente ou 
+         +em trânsito;                                                   
+      34 +  - README: papéis dos agentes corrigidos, respostas 1 a 15 res
+         +umidas e roteiro ampliado até o passo 18 (remoção).            
+      35 +                                                               
+      36 +## Resultados dos testes (11/12)                               
+      37 +| Teste | Resultado |                                          
+      38 +|---|---|                                                      
+      39 +| `python -m tests.teste_fluxos` (sem LLM) | Todos passaram |  
+      40 +| `python -m tests.teste_llm` (llama3.2:3b, CPU) | **38/38**; ~
+         +4,5 s por pedido (1ª chamada ~1 min) |                         
+      41 +| Roteiro do README (18 passos) com o LLM real | Todos com a re
+         +sposta esperada |                                              
+      42 +| Notebook do curso com GPU (10/12) | 35/35, ~0,5 s por pedido 
+         +|                                                              
+      43 +| qwen3.5:2b (alternativo) | 10/11, ~17 s por pedido |         
+      44 +                                                               
+      45 +## Rodar em sala de aula                                       
+      46 +Siga **"Rodando o Projeto"** no início do `README.md`. Resumo (
+         +PowerShell):                                                   
+      47  ```
+      42 -git clone <url-do-repositorio> multiagente_livraria            
+      43 -cd multiagente_livraria                                        
+      44 -ollama pull llama3.2:3b                                        
+      45 -python -m venv .venv                                           
+      48 +git pull                                                       
+      49  .venv\Scripts\Activate.ps1
+      50  pip install -r requirements.txt
+      48 -copy .env.example .env                                         
+      51  python -m tests.teste_fluxos
+      52  python -m tests.teste_llm
+      53  python -m streamlit run src/ui/app.py
+      54  ```
+      53 -Observações:                                                   
+      54 -- O `.env` e a pasta `dados/` não vão para o GitHub (estão no `
+         -.gitignore`). Por isso é preciso copiar o `.env.example`; o ban
+         -co é criado sozinho.                                           
+      55 -- O tempo no notebook pode ser diferente do PC de casa. Anote o
+         -s resultados do `teste_llm` para usar na resposta 14 do README.
+      55 +- Num computador novo: `git clone`, `python -m venv .venv`, `ol
+         +lama pull llama3.2:3b` e `copy .env.example .env` (o `.env` e a
+         + pasta `dados/` não vão para o GitHub).                        
+      56 +- Antes da demonstração, clique em **Nova sessão** (o banco vol
+         +ta ao original e os pedidos voltam a contar do nº 1).          
+      57 +- Se o Ctrl+C não encerrar o Streamlit, feche o terminal pela l
+         +ixeira do VS Code.                                             
+      58 
+      59  ## Próximos passos
+      58 -1. Rodar os dois testes e o roteiro do README ("Roteiro de test
+         -e: situações do pedido") no notebook.                          
+      59 -2. Revisar as respostas 12 a 15 do README e ajustar os tempos, 
+         -se mudarem no notebook.                                        
+      60 -3. Ensaiar a demonstração: venda → a caminho → entregue → cance
+         -lamento recusado → nova venda → cancelamento com estorno → "Sim
+         -ular falha" (compensação).                                     
+      61 -4. Depois da versão final: apagar `projeto_livraria/` (versão a
+         -ntiga, só referência) e `exemplo_diretorio.md`.                
+      62 -5. Defesas: **11/12** e **15/12**.                             
+      60 +1. Commit e push das mudanças de 11/12 (feito pelo usuário).   
+      61 +2. Ensaiar a demonstração com o roteiro do README (passos 1 a 1
+         +8) e o **Simular falha**.                                      
+      62 +3. Se o prompt do LLM (`src/agentes/llm.py`) mudar, rodar o `te
+         +ste_llm` de novo: o modelo pequeno muda de comportamento com os
+         + exemplos.                                                     
+      63 +4. Defesas: **11/12** e **15/12**.                             
+      64 
+      65  ## Como retomar com o Claude Code
+      66  Abra o Claude Code na pasta do projeto e peça:
+      66 -> "Leia o RESUMO_SESSAO.md e o README.md e vamos continuar os t
+         -estes do projeto multiagentes."                                
+      67 +> "Leia o RESUMO_SESSAO.md, o README.md e o arquivo exportado m
+         +ais recente, e vamos continuar o projeto multiagentes."        
+
+● Atualizei o RESUMO_SESSAO.md com tudo o que foi feito e concluído até hoje.
+  Ele tem:
+
+  - Situação atual: o projeto está completo, com os 4 agentes, as 14 tools e o
+    código comentado. Há uma tabela com o papel de cada agente como você definiu
+    (o Estoque com o CRUD completo; a Logística só com as entregas).
+  - Fluxos de venda, cancelamento e compensação.
+  - O que foi feito em cada sessão: 08–09/12 no PC de casa, 10/12 no notebook do
+    curso e 11/12 hoje.
+  - Resultados dos testes:
+    - teste_fluxos: tudo passou;
+    - teste_llm: 38/38 em CPU;
+    - roteiro de 18 passos: tudo certo;
+    - para comparação, o notebook com GPU e o qwen.
+  - Como rodar em sala de aula: git pull, os testes, o Streamlit e o lembrete de
+    clicar em Nova sessão antes de demonstrar.
+  - Próximos passos e a frase para retomar com o Claude Code, que agora também
+    pede para ler o arquivo exportado mais recente.
+
+  Tirei do resumo antigo o passo de apagar projeto_livraria/ e
+  exemplo_diretorio.md, porque essas pastas já não existem mais no projeto.
+
+  Nada foi commitado. O primeiro "próximo passo" do resumo é você fazer o commit
+  e o push das mudanças de hoje. Pode gerar o novo arquivo de exportação da
+  conversa.
+
+✻ Worked for 26s · done 10:30

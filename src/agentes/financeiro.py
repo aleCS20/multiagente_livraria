@@ -7,6 +7,7 @@ from src.agentes.estado import Estado, mensagem, ultima
 EU = "financeiro"
 
 
+# Nó do grafo: lê a última mensagem recebida e decide o que fazer pelo "tipo" da tarefa.
 async def agente_financeiro(estado: Estado, config: RunnableConfig) -> dict:
     msg = ultima(estado)
     tipo, dados = msg["tipo"], msg["conteudo"]
@@ -25,12 +26,15 @@ async def agente_financeiro(estado: Estado, config: RunnableConfig) -> dict:
         ok, r = await usar_tool(config, EU, "estornar_venda", {"pedido_id": dados["pedido_id"]})
         if not ok:
             return {"mensagens": [mensagem(EU, "atendimento", "falha", {"motivo": r}, "estornar_venda")]}
+        # Junta o valor estornado com os itens devolvidos para o Atendimento montar a resposta.
         conteudo = {**r, "itens": dados["itens"]}
         return {"mensagens": [mensagem(EU, "atendimento", "cancelamento_concluido", conteudo, "estornar_venda")]}
 
+    # Total vendido, estornado e líquido da livraria.
     if tipo == "total_vendas":
         ok, r = await usar_tool(config, EU, "total_vendas")
         resposta = ("totais", r) if ok else ("recusado", {"motivo": r})
         return {"mensagens": [mensagem(EU, "atendimento", *resposta, "total_vendas")]}
 
+    # Tarefa que não é deste agente: recusa em vez de travar o grafo.
     return {"mensagens": [mensagem(EU, "atendimento", "recusado", {"motivo": f"tipo '{tipo}' desconhecido"})]}

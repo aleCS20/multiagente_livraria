@@ -12,6 +12,8 @@ from src.agentes.mcp_cliente import ClienteMCP
 from src.banco import repositorio as repo
 from src.grafo import atender
 
+# Intenções prontas, no lugar do que o LLM devolveria (a chave é o "texto" do turno).
+# Assim o teste é rápido, não depende do Ollama e testa só as regras dos agentes.
 INTENCOES = {
     "compra": Intencao(acao="comprar", itens=[Item(titulo="Dom Casmurro", quantidade=2), Item(titulo="macunaima", quantidade=1)]),
     "compra sem estoque": Intencao(acao="comprar", itens=[Item(titulo="o tempo e o vento", quantidade=5)]),
@@ -33,19 +35,28 @@ INTENCOES = {
     "atualizar sem dados": Intencao(acao="atualizar_livro", itens=[Item(titulo="Iracema")]),
     "atualizar inexistente": Intencao(acao="atualizar_livro", itens=[Item(titulo="dom quixote")], preco=59.90),
     "cancelar 3": Intencao(acao="cancelar_pedido", pedido_id=3),
+    "cancelar 4": Intencao(acao="cancelar_pedido", pedido_id=4),
+    "comprar iracema":Intencao(acao="comprar", itens=[Item(titulo="iracema", quantidade=1)]),
+    "remover iracema": Intencao(acao="remover_livro", itens=[Item(titulo="Iracema")]),
+    "remover senhora": Intencao(acao="remover_livro", itens=[Item(titulo="Senhora")]),
+    "remover inexistente": Intencao(acao="remover_livro", itens=[Item(titulo="dom quixote")]),
+    "remover sem título": Intencao(acao="remover_livro"),
     "total": Intencao(acao="total_vendas"),
     "sem numero": Intencao(acao="cancelar_pedido"),
 }
 
 
+# Substitui o LLM: devolve a intenção fixa correspondente ao texto.
 async def fixo(texto: str) -> Intencao:
     return INTENCOES[texto]
 
 
+# Caminho percorrido pelas mensagens no turno, ex.: "cliente → atendimento → estoque → ...".
 def caminho(estado) -> str:
     return " → ".join([estado["mensagens"][0]["de"]] + [m["para"] for m in estado["mensagens"]])
 
 
+# Roda um turno pelo grafo real (agentes + servidor MCP) e mostra o caminho e a resposta.
 async def rodar(mcp, texto, falhar=None):
     estado = await atender(texto, mcp, cliente="Ana", falhar=falhar, interpretar=fixo)
     print(f"\n### {texto}{' (falha: ' + ','.join(falhar) + ')' if falhar else ''}")
@@ -57,13 +68,16 @@ async def rodar(mcp, texto, falhar=None):
 async def main():
     repo.restaurar()
     mcp = await ClienteMCP().conectar()
+    # Os passos dependem um do outro (o banco não é restaurado entre eles); cada assert confere o banco.
     try:
+        # Venda normal: baixa o estoque e registra o valor.
         e = await rodar(mcp, "compra")
         assert "Venda concluída" in e["resposta"] and "Pedido nº 1" in e["resposta"]
         assert repo.obter_livro("dom casmurro")["estoque"] == 8
         assert repo.obter_livro("macunaíma")["estoque"] == 2
         assert repo.total_vendas()["vendido"] == round(2 * 39.90 + 34.90, 2)
 
+        # Veto do Estoque: o fluxo para no Estoque e Logística/Financeiro não são acionados.
         e = await rodar(mcp, "compra sem estoque")
         assert caminho(e) == "cliente → atendimento → estoque → atendimento → cliente"
         assert repo.obter_livro("o tempo e o vento")["estoque"] == 1
@@ -74,6 +88,7 @@ async def main():
         e = await rodar(mcp, "catalogo")
         assert "Sagarana" in e["resposta"]
 
+        # Situações do pedido: consulta, transição inválida (veto da Logística) e despacho.
         await rodar(mcp, "pedido 1")
         e = await rodar(mcp, "entregue 1")  # pendente -> entregue não pode
         assert "não pode" in e["resposta"]
@@ -101,6 +116,7 @@ async def main():
         assert repo.obter_livro("dom casmurro")["estoque"] == 10
         assert repo.total_vendas()["liquido"] == 0
 
+        # Entrada de livros: soma ao estoque (4 + 10).
         e = await rodar(mcp, "repor")
         assert repo.obter_livro("sagarana")["estoque"] == 14
 
@@ -141,6 +157,22 @@ async def main():
             raise AssertionError("deveria recusar estoque negativo")
         except ToolError as erro:
             print("\n### estoque negativo recusado ->", erro)
+
+        # Remoção de livro: recusada se o livro está em pedido em aberto; senão, sai do catálogo.
+        e = await rodar(mcp, "comprar iracema")  # pedido nº 4, pendente
+        e = await rodar(mcp, "remover iracema")
+        assert "pedido em aberto (nº 4)" in e["resposta"] and repo.obter_livro("iracema") is not None
+        e = await rodar(mcp, "remover senhora")
+        assert caminho(e) == "cliente → atendimento → estoque → atendimento → cliente"
+        assert "Livro removido" in e["resposta"] and repo.obter_livro("senhora") is None
+        e = await rodar(mcp, "remover inexistente")
+        assert "não encontrado" in e["resposta"]
+        e = await rodar(mcp, "remover sem título")  # o Atendimento pergunta antes de acionar o Estoque
+        assert caminho(e) == "cliente → atendimento → cliente"
+        e = await rodar(mcp, "cancelar 4")  # pedido cancelado: o Iracema volta ao estoque...
+        e = await rodar(mcp, "remover iracema")  # ...e agora pode ser removido
+        assert "Livro removido" in e["resposta"] and repo.obter_livro("iracema") is None
+        # Total de vendas e pedido sem número (o Atendimento pergunta, sem acionar agentes).
         await rodar(mcp, "total")
         e = await rodar(mcp, "sem numero")
         assert e["resposta"] == "Qual é o número do pedido?"
@@ -152,7 +184,7 @@ async def main():
         except PermissionError as erro:
             print("\n### permissão negada ->", erro)
         print("\nTODOS OS TESTES PASSARAM")
-    finally:
+    finally:  # mesmo se um assert falhar: fecha o MCP e restaura o banco
         await mcp.fechar()
         repo.restaurar()
 
